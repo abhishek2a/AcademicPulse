@@ -38,75 +38,106 @@ const loginCard = document.getElementById('authLoginCard');
 const registerCard = document.getElementById('authRegisterCard');
 const resetCard = document.getElementById('authResetCard');
 
-// Toggle UI Forms
-document.getElementById('linkToRegister').addEventListener('click', (e) => {
+// Safe JSON reader helper
+function safeReadLocalJson(key, fallback) {
+    try {
+        const raw = localStorage.getItem(key);
+        if (raw === null || raw === '') return fallback;
+        return JSON.parse(raw);
+    } catch (e) {
+        console.warn(`Invalid JSON in localStorage key "${key}", using fallback.`);
+        return fallback;
+    }
+}
+
+// Guard to prevent overwriting cloud data before an initial read succeeds
+let _cloudSyncLoaded = false;
+
+// Toggle UI Forms (guarded)
+const linkToRegister = document.getElementById('linkToRegister');
+const linkToLogin = document.getElementById('linkToLogin');
+const linkToReset = document.getElementById('linkToReset');
+const linkToLoginFromReset = document.getElementById('linkToLoginFromReset');
+
+if (linkToRegister) linkToRegister.addEventListener('click', (e) => {
     e.preventDefault();
-    loginCard.style.display = 'none';
-    registerCard.style.display = 'block';
+    if (loginCard) loginCard.style.display = 'none';
+    if (registerCard) registerCard.style.display = 'block';
 });
 
-document.getElementById('linkToLogin').addEventListener('click', (e) => {
+if (linkToLogin) linkToLogin.addEventListener('click', (e) => {
     e.preventDefault();
-    registerCard.style.display = 'none';
-    loginCard.style.display = 'block';
+    if (registerCard) registerCard.style.display = 'none';
+    if (loginCard) loginCard.style.display = 'block';
 });
 
-document.getElementById('linkToReset').addEventListener('click', (e) => {
+if (linkToReset) linkToReset.addEventListener('click', (e) => {
     e.preventDefault();
-    loginCard.style.display = 'none';
-    resetCard.style.display = 'block';
+    if (loginCard) loginCard.style.display = 'none';
+    if (resetCard) resetCard.style.display = 'block';
 });
 
-document.getElementById('linkToLoginFromReset').addEventListener('click', (e) => {
+if (linkToLoginFromReset) linkToLoginFromReset.addEventListener('click', (e) => {
     e.preventDefault();
-    resetCard.style.display = 'none';
-    loginCard.style.display = 'block';
+    if (resetCard) resetCard.style.display = 'none';
+    if (loginCard) loginCard.style.display = 'block';
 });
 
 // Authentication State Observer
 auth.onAuthStateChanged(async (user) => {
     if (user) {
         // Logged In
-        authOverlay.classList.add('hidden');
+        if (authOverlay) authOverlay.classList.add('hidden');
         
         // Sync Data from Firestore
         await syncDataFromCloud(user.uid);
         
         // Populate Profile View
-        document.getElementById('profileDisplayName').textContent = user.displayName || 'User';
-        if(document.getElementById('mobileTopUsername')) document.getElementById('mobileTopUsername').textContent = user.displayName || 'User';
-        document.getElementById('profileEmail').textContent = user.email;
-        document.getElementById('profileAvatar').textContent = (user.displayName || 'U').charAt(0).toUpperCase();
-        document.getElementById('profileNameInput').value = user.displayName || '';
+        const displayName = user.displayName || 'User';
+        const profileDisplayName = document.getElementById('profileDisplayName');
+        const mobileTopUsername = document.getElementById('mobileTopUsername');
+        const profileEmail = document.getElementById('profileEmail');
+        const profileAvatar = document.getElementById('profileAvatar');
+        const profileNameInput = document.getElementById('profileNameInput');
+        if (profileDisplayName) profileDisplayName.textContent = displayName;
+        if (mobileTopUsername) mobileTopUsername.textContent = displayName;
+        if (profileEmail) profileEmail.textContent = user.email || '';
+        if (profileAvatar) profileAvatar.textContent = displayName.charAt(0).toUpperCase();
+        if (profileNameInput) profileNameInput.value = user.displayName || '';
         
         // Ensure Main App starts
-        if(typeof window.initApp === 'function') window.initApp();
+        if (typeof window.initApp === 'function') window.initApp();
         
     } else {
         // Logged Out
-        authOverlay.classList.remove('hidden');
+        _cloudSyncLoaded = false;
+        if (authOverlay) authOverlay.classList.remove('hidden');
     }
     
     // Hide Splash Screen after initial load
-    setTimeout(() => {
-        splashScreen.classList.add('hidden');
-    }, 1500); // 1.5s for cool effect
+    if (splashScreen) {
+        setTimeout(() => {
+            splashScreen.classList.add('hidden');
+        }, 1500);
+    }
 });
 
 // Sync Functions
 async function syncDataFromCloud(uid) {
+    _cloudSyncLoaded = false;
     try {
         const docRef = db.collection("userData").doc(uid);
         const docSnap = await docRef.get();
         
         if (docSnap.exists) {
-            const data = docSnap.data();
+            const data = docSnap.data() || {};
             if (data.subjects) localStorage.setItem('cseb_study_subjects', JSON.stringify(data.subjects));
             if (data.sessions) localStorage.setItem('cseb_session_history', JSON.stringify(data.sessions));
             if (data.attendance) localStorage.setItem('cseb_study_attendance', JSON.stringify(data.attendance));
             if (data.goals) localStorage.setItem('cseb_study_goals', JSON.stringify(data.goals));
             if (data.accaTopics) localStorage.setItem('cseb_acca_topics', JSON.stringify(data.accaTopics));
             if (data.mocks) localStorage.setItem('cseb_mock_tests', JSON.stringify(data.mocks));
+            if (data.upcomingMocks) localStorage.setItem('cseb_upcoming_mocks', JSON.stringify(data.upcomingMocks));
             if (data.practice) localStorage.setItem('cseb_question_practice', JSON.stringify(data.practice));
             if (data.csebSyllabus) localStorage.setItem('cseb_syllabus_tracker', JSON.stringify(data.csebSyllabus));
             if (data.notifications) localStorage.setItem('cseb_notifications', JSON.stringify(data.notifications));
@@ -116,35 +147,42 @@ async function syncDataFromCloud(uid) {
             if (data.workoutQuestions) localStorage.setItem('cseb_workout_questions', JSON.stringify(data.workoutQuestions));
             if (data.workoutStats) localStorage.setItem('cseb_workout_stats', JSON.stringify(data.workoutStats));
             if (data.todos) localStorage.setItem('cseb_todos', JSON.stringify(data.todos));
+            _cloudSyncLoaded = true;
         } else {
-            // First login, push local data to cloud
+            // Confirmed first login (document does not exist yet), push local data to cloud
+            _cloudSyncLoaded = true;
             await syncDataToCloud(uid);
         }
     } catch (error) {
-        console.error("Error syncing data:", error);
+        _cloudSyncLoaded = false;
+        console.error("Error syncing data from cloud:", error);
+        if (window.addNotification) {
+            window.addNotification('Cloud Sync Unavailable', 'Could not load cloud data. Cloud writes are paused to protect your saved data.', 'warning');
+        }
     }
 }
 
 async function syncDataToCloud(uid) {
-    if(!uid) return;
+    if (!uid || !_cloudSyncLoaded) return;
     try {
         await db.collection("userData").doc(uid).set({
-            subjects: JSON.parse(localStorage.getItem('cseb_study_subjects') || '[]'),
-            sessions: JSON.parse(localStorage.getItem('cseb_session_history') || '[]'),
-            attendance: JSON.parse(localStorage.getItem('cseb_study_attendance') || '{}'),
-            goals: JSON.parse(localStorage.getItem('cseb_study_goals') || '{"daily":8,"weekly":40,"monthly":160}'),
-            accaTopics: JSON.parse(localStorage.getItem('cseb_acca_topics') || '[]'),
-            mocks: JSON.parse(localStorage.getItem('cseb_mock_tests') || '[]'),
-            practice: JSON.parse(localStorage.getItem('cseb_question_practice') || '{"attempted":0,"correct":0}'),
-            csebSyllabus: JSON.parse(localStorage.getItem('cseb_syllabus_tracker') || '{}'),
-            notifications: JSON.parse(localStorage.getItem('cseb_notifications') || '[]'),
-            schedule: JSON.parse(localStorage.getItem('cseb_study_schedule') || '[]'),
-            achievements: JSON.parse(localStorage.getItem('cseb_achievements') || '[]'),
-            systemState: JSON.parse(localStorage.getItem('cseb_system_state') || '{"currentVersion":"v1.0.60"}'),
-            workoutQuestions: JSON.parse(localStorage.getItem('cseb_workout_questions') || '[]'),
-            workoutStats: JSON.parse(localStorage.getItem('cseb_workout_stats') || '{"totalDone":0,"totalCorrect":0}'),
-            todos: JSON.parse(localStorage.getItem('cseb_todos') || '[]')
-        });
+            subjects: safeReadLocalJson('cseb_study_subjects', []),
+            sessions: safeReadLocalJson('cseb_session_history', []),
+            attendance: safeReadLocalJson('cseb_study_attendance', {}),
+            goals: safeReadLocalJson('cseb_study_goals', { daily: 8, weekly: 40, monthly: 160 }),
+            accaTopics: safeReadLocalJson('cseb_acca_topics', {}),
+            mocks: safeReadLocalJson('cseb_mock_tests', []),
+            upcomingMocks: safeReadLocalJson('cseb_upcoming_mocks', []),
+            practice: safeReadLocalJson('cseb_question_practice', []),
+            csebSyllabus: safeReadLocalJson('cseb_syllabus_tracker', {}),
+            notifications: safeReadLocalJson('cseb_notifications', []),
+            schedule: safeReadLocalJson('cseb_study_schedule', []),
+            achievements: safeReadLocalJson('cseb_achievements', []),
+            systemState: safeReadLocalJson('cseb_system_state', { currentVersion: 'v1.2.04', aaFreshPurged: false, aaScheduleSeeded: false }),
+            workoutQuestions: safeReadLocalJson('cseb_workout_questions', []),
+            workoutStats: safeReadLocalJson('cseb_workout_stats', { totalDone: 0, totalCorrect: 0 }),
+            todos: safeReadLocalJson('cseb_todos', [])
+        }, { merge: true });
     } catch (error) {
         console.error("Error saving to cloud:", error);
         if (window.addNotification) {
@@ -156,18 +194,18 @@ async function syncDataToCloud(uid) {
 let syncTimer = null;
 // Global function to trigger sync on saveData (debounced)
 window.triggerCloudSync = () => {
-    if (auth.currentUser) {
+    if (auth.currentUser && _cloudSyncLoaded) {
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
             syncDataToCloud(auth.currentUser.uid);
             syncTimer = null;
         }, 2000);
     }
-}
+};
 
 // Ensure data is synced safely if the user leaves the page
 window.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && syncTimer && auth.currentUser) {
+    if (document.visibilityState === 'hidden' && syncTimer && auth.currentUser && _cloudSyncLoaded) {
         clearTimeout(syncTimer);
         syncTimer = null;
         syncDataToCloud(auth.currentUser.uid);
@@ -232,7 +270,10 @@ document.getElementById('resetPasswordForm').addEventListener('submit', (e) => {
 });
 
 // Logout
-document.getElementById('btnLogout').addEventListener('click', () => {
+const btnLogout = document.getElementById('btnLogout');
+if (btnLogout) btnLogout.addEventListener('click', () => {
+    if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+    _cloudSyncLoaded = false;
     auth.signOut().then(() => {
         // Clear all local storage to prevent data leakage to other accounts
         localStorage.clear();
@@ -242,35 +283,42 @@ document.getElementById('btnLogout').addEventListener('click', () => {
 });
 
 // Update Profile
-document.getElementById('updateProfileForm').addEventListener('submit', (e) => {
+const updateProfileForm = document.getElementById('updateProfileForm');
+if (updateProfileForm) updateProfileForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    const name = document.getElementById('profileNameInput').value;
+    const rawName = (document.getElementById('profileNameInput')?.value || '').trim();
+    const name = rawName || 'User';
     const user = auth.currentUser;
-    if(user) {
+    if (user) {
         user.updateProfile({ displayName: name }).then(() => {
-            document.getElementById('profileDisplayName').textContent = name;
-            if(document.getElementById('mobileTopUsername')) document.getElementById('mobileTopUsername').textContent = name;
-            document.getElementById('profileAvatar').textContent = name.charAt(0).toUpperCase();
+            const pName = document.getElementById('profileDisplayName');
+            const mName = document.getElementById('mobileTopUsername');
+            const pAvatar = document.getElementById('profileAvatar');
+            if (pName) pName.textContent = name;
+            if (mName) mName.textContent = name;
+            if (pAvatar) pAvatar.textContent = name.charAt(0).toUpperCase();
             alert("Profile name updated!");
         }).catch(err => alert(err.message));
     }
 });
 
 // Update Password
-document.getElementById('updatePasswordForm').addEventListener('submit', (e) => {
+const updatePasswordForm = document.getElementById('updatePasswordForm');
+if (updatePasswordForm) updatePasswordForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    const pass = document.getElementById('profilePasswordInput').value;
+    const passInput = document.getElementById('profilePasswordInput');
+    const pass = passInput ? passInput.value : '';
     const user = auth.currentUser;
-    if(user) {
+    if (user) {
         user.updatePassword(pass).then(() => {
             alert("Password updated successfully!");
-            document.getElementById('profilePasswordInput').value = '';
+            if (passInput) passInput.value = '';
         }).catch(err => alert(err.message));
     }
 });
 
 window.addEventListener('beforeunload', () => {
-    if (syncTimer && window.firebaseAuth?.currentUser) {
+    if (syncTimer && _cloudSyncLoaded && window.firebaseAuth?.currentUser) {
         clearTimeout(syncTimer);
         syncDataToCloud(window.firebaseAuth.currentUser.uid);
     }

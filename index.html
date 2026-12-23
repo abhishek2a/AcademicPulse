@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -10,12 +10,14 @@
         if (window.location.protocol !== 'file:') {
             const mLink = document.createElement('link');
             mLink.rel = 'manifest';
-            mLink.href = 'manifest.json?v=19';
+            mLink.href = 'manifest.json?v=21';
             document.head.appendChild(mLink);
         }
     </script>
     <link rel="icon" href="icon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="style.css?v=25">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="style.css?v=27">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     
     <!-- Firebase Scripts -->
@@ -144,20 +146,22 @@
             <!-- Original Session Log component placeholder -->
             <div class="chart-card">
                 <h3>Recent Sessions</h3>
-                <table style="width: 100%; border-collapse: collapse; margin-top: 15px; text-align: left;">
-                    <thead>
-                        <tr style="border-bottom: 1px solid var(--glass-border); color: var(--text-muted); font-size: 0.85rem;">
-                            <th style="padding: 10px; font-weight: 500;">Subject</th>
-                            <th style="padding: 10px; font-weight: 500;">Time</th>
-                            <th style="padding: 10px; font-weight: 500;">Duration</th>
-                            <th style="padding: 10px; font-weight: 500;">Notes</th>
-                            <th style="padding: 10px; font-weight: 500; text-align: right;">Action</th>
-                        </tr>
-                    </thead>
-                    <tbody id="recentLogsTableBody">
-                        <tr><td colspan="5" style="text-align: center; padding: 20px;">No recent logs</td></tr>
-                    </tbody>
-                </table>
+                <div class="table-scroll">
+                    <table style="width: 100%; min-width: 560px; border-collapse: collapse; margin-top: 15px; text-align: left;">
+                        <thead>
+                            <tr style="border-bottom: 1px solid var(--glass-border); color: var(--text-muted); font-size: 0.85rem;">
+                                <th style="padding: 10px; font-weight: 500;">Subject</th>
+                                <th style="padding: 10px; font-weight: 500;">Time</th>
+                                <th style="padding: 10px; font-weight: 500;">Duration</th>
+                                <th style="padding: 10px; font-weight: 500;">Notes</th>
+                                <th style="padding: 10px; font-weight: 500; text-align: right;">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="recentLogsTableBody">
+                            <tr><td colspan="5" style="text-align: center; padding: 20px;">No recent logs</td></tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </section>
 
@@ -275,7 +279,7 @@
             <!-- 2. Study Trends -->
             <h2 style="margin-bottom: 15px;">Study Hours Analytics</h2>
             <div class="charts-grid" style="margin-bottom: 30px;">
-                <div class="chart-card" style="grid-column: span 2;">
+                <div class="chart-card chart-card--wide">
                     <h3>Daily & Weekly Study Trend</h3>
                     <div style="height: 250px;"><canvas id="dailyStudyLineChart"></canvas></div>
                 </div>
@@ -494,7 +498,7 @@
                 <h3 style="margin-bottom: 20px;">&#9889; Exam Readiness Engine</h3>
                 <div style="display: flex; gap: 20px; flex-wrap: wrap;">
                     <div style="flex: 1; background: var(--glass-hover); padding: 20px; border-radius: 12px; text-align: center; min-width: 150px;">
-                        <div class="stat-label" style="margin-bottom: 10px;">ACCA FR Readiness</div>
+                        <div class="stat-label" style="margin-bottom: 10px;">ACCA AA Readiness</div>
                         <div style="font-size: 2.5rem; font-weight: bold; color: var(--neon-blue);" id="readinessAcca">0%</div>
                         <div style="width: 100%; height: 8px; background: var(--glass-bg); margin-top: 10px; border-radius: 4px; overflow: hidden;">
                             <div id="readinessAccaBar" style="height: 100%; background: var(--neon-blue); width: 0%;"></div>
@@ -528,21 +532,23 @@
             <!-- Performance Matrix -->
             <div class="chart-card" style="margin-bottom: 30px; text-align: left;">
                 <h3 style="margin-bottom: 20px;">Performance Matrix by Syllabus Area</h3>
-                <table style="width: 100%; border-collapse: collapse; text-align: left;">
-                    <thead>
-                        <tr style="border-bottom: 1px solid var(--glass-border); color: var(--text-muted); font-size: 0.85rem;">
-                            <th style="padding: 10px 5px;">Area</th>
-                            <th style="padding: 10px 5px;">Course</th>
-                            <th style="padding: 10px 5px;">Accuracy %</th>
-                            <th style="padding: 10px 5px;">Mock Exam %</th>
-                            <th style="padding: 10px 5px;">Questions</th>
-                            <th style="padding: 10px 5px; text-align:right;">Status</th>
-                        </tr>
-                    </thead>
-                    <tbody id="performanceMatrixBody">
-                        <tr><td colspan="6" style="padding: 15px; text-align: center; color: var(--text-muted);">No syllabus performance data yet.</td></tr>
-                    </tbody>
-                </table>
+                <div class="table-scroll">
+                    <table style="width: 100%; min-width: 560px; border-collapse: collapse; text-align: left;">
+                        <thead>
+                            <tr style="border-bottom: 1px solid var(--glass-border); color: var(--text-muted); font-size: 0.85rem;">
+                                <th style="padding: 10px 5px;">Area</th>
+                                <th style="padding: 10px 5px;">Course</th>
+                                <th style="padding: 10px 5px;">Accuracy %</th>
+                                <th style="padding: 10px 5px;">Mock Exam %</th>
+                                <th style="padding: 10px 5px;">Questions</th>
+                                <th style="padding: 10px 5px; text-align:right;">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody id="performanceMatrixBody">
+                            <tr><td colspan="6" style="padding: 15px; text-align: center; color: var(--text-muted);">No syllabus performance data yet.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
 
             <!-- Export Section -->
@@ -639,7 +645,7 @@
             <!-- Add Mock Exam -->
             <div class="chart-card" style="margin-bottom: 30px; text-align: left;">
                 <h3 style="margin-bottom: 15px;">Log New Mock Test</h3>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
+                <div class="responsive-form-grid">
                     <div class="form-group" style="grid-column: span 1;">
                         <label>Course</label>
                         <select id="mockCourseInput" class="form-input">
@@ -694,19 +700,21 @@
             <!-- Mock Exam History -->
             <div class="chart-card">
                 <h3>Mock Test History</h3>
-                <table style="width: 100%; border-collapse: collapse; margin-top: 15px; text-align: left;">
-                    <thead>
-                        <tr style="border-bottom: 1px solid var(--glass-border); color: var(--text-muted); font-size: 0.85rem;">
-                            <th style="padding: 10px;">Date</th>
-                            <th style="padding: 10px;">Name</th>
-                            <th style="padding: 10px;">Score</th>
-                            <th style="padding: 10px; text-align: right;">Action</th>
-                        </tr>
-                    </thead>
-                    <tbody id="mocksTableBody">
-                        <!-- Mocks injected here -->
-                    </tbody>
-                </table>
+                <div class="table-scroll">
+                    <table style="width: 100%; min-width: 500px; border-collapse: collapse; margin-top: 15px; text-align: left;">
+                        <thead>
+                            <tr style="border-bottom: 1px solid var(--glass-border); color: var(--text-muted); font-size: 0.85rem;">
+                                <th style="padding: 10px;">Date</th>
+                                <th style="padding: 10px;">Name</th>
+                                <th style="padding: 10px;">Score</th>
+                                <th style="padding: 10px; text-align: right;">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="mocksTableBody">
+                            <!-- Mocks injected here -->
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </section>
 
@@ -770,9 +778,9 @@
                         <select id="wbSectionFilter" class="form-control" onchange="renderWorkoutBank()">
                             <option value="ALL">All Sections</option>
                             <option value="">General</option>
-                            <option value="A">Section A</option>
-                            <option value="B">Section B</option>
-                            <option value="C">Section C</option>
+                            <option value="A">Section A (OT Cases)</option>
+                            <option value="B">Section B (Long Questions)</option>
+                            <!-- <option value="C">Section C</option> hidden (FR only) -->
                         </select>
                     </div>
                     <button class="btn" style="background:var(--neon-green); color:#000; font-weight:700; height:48px; padding:0 20px; border-radius:12px;" onclick="openWorkoutQuestionModal()">+ Add</button>
@@ -807,11 +815,11 @@
                     <span style="font-weight: 700; color: #fff;">♾️ Timer Without Limit:</span> Counts up continuously with no upper cap. Study for as many hours as you need, then click <b>Finish & Record</b> anytime to record your exact hours.
                 </div>
                 
-                <div id="pomodoroConfigContainer" style="margin-bottom: 20px; padding: 15px; background: rgba(0,0,0,0.1); border-radius: 12px; border: 1px solid var(--glass-border); display: inline-block;">
+                <div id="pomodoroConfigContainer" class="theme-surface-muted" style="margin-bottom: 20px; padding: 15px; border-radius: 12px; display: inline-block;">
                     <label style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 8px; display: block;">Study Duration (Minutes)</label>
                     <div style="display: flex; align-items: center; justify-content: center; gap: 10px;">
                         <input type="number" id="focusDurationInput" value="25" min="1" max="720" style="width: 80px; text-align: center; font-size: 1.2rem; padding: 8px; border-radius: 8px; background: var(--glass-bg); border: 1px solid var(--glass-border); color: var(--text-main);">
-                        <button type="button" class="btn btn-outline" id="switchToNoLimitBtn" style="font-size: 0.8rem; padding: 8px 12px; border-color: rgba(255,255,255,0.2);">♾️ Switch to No Limit</button>
+                        <button type="button" class="btn btn-outline" id="switchToNoLimitBtn" style="font-size: 0.8rem; padding: 8px 12px;">♾️ Switch to No Limit</button>
                     </div>
                 </div>
 
@@ -847,6 +855,7 @@
                 <button class="btn" id="tabScheduleUpcoming" style="background: transparent; border: 1px solid transparent; color: var(--text-muted);">Upcoming</button>
                 <button class="btn" id="tabSchedulePast" style="background: transparent; border: 1px solid transparent; color: var(--text-muted);">Past</button>
                 <button class="btn" id="tabScheduleRevision" style="background: transparent; border: 1px solid transparent; color: var(--text-muted);">Revision</button>
+                <button class="btn" id="tabScheduleTimetable" style="background: transparent; border: 1px solid transparent; color: var(--neon-red); font-weight:700;">📅 Class Timetable</button>
                 <button class="btn" id="tabScheduleUpcomingMocks" style="display: none; background: transparent; border: 1px solid transparent; color: var(--neon-blue); font-weight:700;">Mock Exams</button>
             </div>
 
@@ -931,9 +940,14 @@
                         <span style="font-weight: 600; color: var(--text-main);">CSEB</span>
                         <span style="color: var(--neon-green); font-size: 0.9rem; font-weight: 500;">Valid till 25/05/2027</span>
                     </div>
-                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <!-- ACCA FR subscription hidden -->
+                    <div style="display: none; justify-content: space-between; align-items: center; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--glass-border);">
                         <span style="font-weight: 600; color: var(--text-main);">ACCA FR</span>
                         <span style="color: var(--neon-gold); font-size: 0.9rem; font-weight: 500;">Valid till 10 Dec 2026</span>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <span style="font-weight: 600; color: var(--text-main);">ACCA AA</span>
+                        <span style="color: var(--neon-blue); font-size: 0.9rem; font-weight: 500;">Valid till 01 Mar 2027</span>
                     </div>
 
                 </div>
@@ -958,6 +972,7 @@
 
                 <div style="text-align: center; margin-top: 40px;">
                     <button id="btnBackupData" class="btn btn-outline" style="width: 100%; margin-bottom: 12px; border-color: var(--neon-gold); color: var(--neon-gold);">Export / Backup Data</button>
+                    <button id="btnResetAaFresh" type="button" class="btn btn-outline" onclick="window.resetAaFreshStart()" style="width: 100%; margin-bottom: 12px; border-color: var(--neon-red); color: var(--neon-red);">🧹 Reset AA Data (Remove FR &amp; Start Fresh)</button>
                     <button id="profileUpdateBtnDynamic" class="btn btn-outline" onclick="document.querySelector('.nav-item[data-target=\'view-update\']')?.click()" style="width:100%; margin-bottom:20px; border-color:var(--neon-blue); color:var(--neon-blue);">🔍 Software Update</button>
                     <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom:4px;">App Version <span id="appVersionTextProfile">...</span></p>
                     <button id="btnLogout" class="btn" style="background: var(--neon-red); color: var(--text-main); margin-top: 10px; border: none; width: 100%;">Logout</button>
@@ -1108,9 +1123,9 @@
                 <label>Section <span style="color:var(--text-muted); font-size:0.8rem;">(optional)</span></label>
                 <select id="wqSection" class="form-control">
                     <option value="">General / None</option>
-                    <option value="A">Section A</option>
-                    <option value="B">Section B</option>
-                    <option value="C">Section C</option>
+                    <option value="A">Section A (OT Cases)</option>
+                    <option value="B">Section B (Long Questions)</option>
+                    <!-- <option value="C">Section C</option> hidden (FR only) -->
                 </select>
             </div>
             <div style="display:flex; gap:10px; margin-bottom:15px;">
@@ -1147,7 +1162,7 @@
             </div>
             <div class="form-group">
                 <label>Tags <span style="color:var(--text-muted); font-size:0.8rem;">(comma-separated, optional)</span></label>
-                <input type="text" id="wqTags" class="form-control" placeholder="e.g. NI Act, Cheques, KCS">
+                <input type="text" id="wqTags" class="form-control" placeholder="e.g. Assertions, ISA 315, Controls">
             </div>
             <div style="display:flex; gap:10px; margin-top:10px;">
                 <button class="btn" style="flex:1; background:var(--neon-blue); color:#fff; font-weight:700;" onclick="saveWorkoutQuestion()">Save Question</button>
@@ -1201,16 +1216,14 @@
                 </select>
             </div>
 
-            <div id="scheduleClassPlatformSection" style="display: none; background: rgba(0,0,0,0.2); padding: 12px; border-radius: 10px; margin-bottom: 15px; border: 1px solid var(--glass-border);">
+            <div id="scheduleClassPlatformSection" class="theme-surface-muted" style="display: none; padding: 12px; border-radius: 10px; margin-bottom: 15px;">
                 <div class="form-group" style="margin-bottom: 10px;">
                     <label>Platform (Optional)</label>
                     <select id="schedulePlatformInput">
                         <option value="">-- Select Platform --</option>
                         <option value="YouTube">YouTube</option>
                         <option value="Instill Learning Hub">Instill Learning Hub</option>
-                        <option value="Astra Malayalam">Astra Malayalam</option>
                         <option value="Entri ACCA">Entri ACCA</option>
-                        <option value="ACCA Malayalam">ACCA Malayalam</option>
                     </select>
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
@@ -1288,12 +1301,12 @@
                 </div>
                 <div class="form-group">
                     <label>Exam Name / Title</label>
-                    <input type="text" id="scheduleExamRegTitle" placeholder="e.g. Junior Clerk CAT 11/2026">
+                    <input type="text" id="scheduleExamRegTitle" placeholder="e.g. ACCA AA Mar 2027 Exam">
                 </div>
                 <div style="display: flex; gap: 15px;">
                     <div class="form-group" style="flex: 1;">
                         <label>Notification No.</label>
-                        <input type="text" id="scheduleExamNotifNo" placeholder="e.g. CAT-11-2026">
+                        <input type="text" id="scheduleExamNotifNo" placeholder="e.g. AA-MAR-2027">
                     </div>
                     <div class="form-group" style="flex: 1;">
                         <label>Registration No.</label>
@@ -1440,16 +1453,14 @@
                 </select>
             </div>
             
-            <div id="classPlatformSection" style="display: none; background: rgba(0,0,0,0.2); padding: 12px; border-radius: 10px; margin-bottom: 15px; border: 1px solid var(--glass-border);">
+            <div id="classPlatformSection" class="theme-surface-muted" style="display: none; padding: 12px; border-radius: 10px; margin-bottom: 15px;">
                 <div class="form-group" style="margin-bottom: 10px;">
                     <label>Platform (Optional)</label>
                     <select id="logPlatformInput">
                         <option value="">-- Select Platform --</option>
                         <option value="YouTube">YouTube</option>
                         <option value="Instill Learning Hub">Instill Learning Hub</option>
-                        <option value="Astra Malayalam">Astra Malayalam</option>
                         <option value="Entri ACCA">Entri ACCA</option>
-                        <option value="ACCA Malayalam">ACCA Malayalam</option>
                     </select>
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
@@ -1482,7 +1493,7 @@
                 </div>
             </div>
             <!-- Time-based OR duration-based entry -->
-            <div style="background: rgba(0,0,0,0.4); border: 1px solid var(--glass-border); border-radius: 14px; padding: 14px 16px; margin-bottom: 15px;">
+            <div class="theme-surface-muted" style="border-radius: 14px; padding: 14px 16px; margin-bottom: 15px;">
                 <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 12px; font-weight: 700;">⏱ Session Time</div>
                 <div style="display: flex; gap: 10px; align-items: flex-end; margin-bottom: 12px;">
                     <div class="form-group" style="flex: 1; margin-bottom: 0;">
@@ -1524,7 +1535,7 @@
         <div class="modal-card">
             <div class="modal-header">
                 <h3 id="syllabusModalTitle">Syllabus</h3>
-                <button class="close-btn" onclick="document.getElementById('syllabusModal').classList.remove('active')">×</button>
+                <button class="close-btn" aria-label="Close syllabus modal" onclick="document.getElementById('syllabusModal').classList.remove('active')">×</button>
             </div>
             <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
                 <span style="font-size: 0.85rem; color: var(--text-muted); text-transform: uppercase;">Progress</span>
@@ -1562,16 +1573,14 @@
                 </select>
             </div>
             
-            <div id="editClassPlatformSection" style="display: none; background: rgba(0,0,0,0.2); padding: 12px; border-radius: 10px; margin-bottom: 15px; border: 1px solid var(--glass-border);">
+            <div id="editClassPlatformSection" class="theme-surface-muted" style="display: none; padding: 12px; border-radius: 10px; margin-bottom: 15px;">
                 <div class="form-group" style="margin-bottom: 10px;">
                     <label>Platform (Optional)</label>
                     <select id="editPlatformInput">
                         <option value="">-- Select Platform --</option>
                         <option value="YouTube">YouTube</option>
                         <option value="Instill Learning Hub">Instill Learning Hub</option>
-                        <option value="Astra Malayalam">Astra Malayalam</option>
                         <option value="Entri ACCA">Entri ACCA</option>
-                        <option value="ACCA Malayalam">ACCA Malayalam</option>
                     </select>
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
@@ -1581,7 +1590,7 @@
             </div>
             <div class="form-group">
                 <label>Topic(s)</label>
-                <input type="text" id="editAttendanceTopic" placeholder="e.g. Cash Flow Statement, IAS 21">
+                <input type="text" id="editAttendanceTopic" placeholder="e.g. Audit Risk, Substantive Procedure">
             </div>
             <div class="form-group">
                 <label>Notes</label>
@@ -1599,7 +1608,7 @@
                     <label style="display:flex; align-items:center; gap:5px; font-weight:normal; font-size:0.9rem; text-transform:none; cursor:pointer; color:var(--text-main);"><input type="checkbox" value="Study Hub" class="edit-qp-checkbox"> Study Hub</label>
                 </div>
             </div>
-            <div style="background: rgba(0,0,0,0.4); border: 1px solid var(--glass-border); border-radius: 14px; padding: 14px 16px; margin-bottom: 15px;">
+            <div class="theme-surface-muted" style="border-radius: 14px; padding: 14px 16px; margin-bottom: 15px;">
                 <div style="font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 12px; font-weight: 700;">⏱ Session Time</div>
                 <div style="display: flex; gap: 10px; align-items: flex-end; margin-bottom: 12px;">
                     <div class="form-group" style="flex: 1; margin-bottom: 0;">
@@ -1697,7 +1706,7 @@
         <div class="modal-card" style="max-width: 600px; width: 90%;">
             <div class="modal-header">
                 <h3 id="whatsNewModalTitle" style="display: flex; align-items: center; gap: 10px;">✨ Release Notes</h3>
-                <button class="close-btn" onclick="document.getElementById('whatsNewModal').classList.remove('active')">x</button>
+                <button class="close-btn" aria-label="Close release notes modal" onclick="document.getElementById('whatsNewModal').classList.remove('active')">×</button>
             </div>
             <div id="whatsNewModalContent" style="margin-top: 15px; font-size: 0.95rem; color: var(--text-main); line-height: 1.6; max-height: 60vh; overflow-y: auto;">
                 <ul id="whatsNewModalList" style="list-style-type: none; padding-left: 0; display: grid; gap: 15px;">
@@ -1711,9 +1720,9 @@
         <div class="modal-card" style="max-width: 800px; width: 95%;">
             <div class="modal-header">
                 <h3 id="mockDetailedReviewModalTitle" style="margin: 0;">Detailed Review</h3>
-                <button class="close-btn" onclick="document.getElementById('mockDetailedReviewModal').classList.remove('active')">x</button>
+                <button class="close-btn" aria-label="Close detailed review modal" onclick="document.getElementById('mockDetailedReviewModal').classList.remove('active')">×</button>
             </div>
-            <div style="margin-top: 15px; max-height: 60vh; overflow-y: auto;">
+            <div style="margin-top: 15px; max-height: 60vh; overflow-y: auto; overflow-x: auto;">
                 <table class="table" style="width: 100%; min-width: 500px;">
                     <thead>
                         <tr>
@@ -1736,7 +1745,7 @@
         <div class="modal-card">
             <div class="modal-header">
                 <h3 id="umModalTitle">Schedule Upcoming Mock</h3>
-                <button class="close-btn" onclick="document.getElementById('upcomingMockModal').classList.remove('active')">x</button>
+                <button class="close-btn" aria-label="Close upcoming mock modal" onclick="document.getElementById('upcomingMockModal').classList.remove('active')">×</button>
             </div>
             
             <div class="form-group" style="margin-top: 15px;">
@@ -1744,7 +1753,7 @@
                 <input type="text" id="umNameInput" class="form-input" placeholder="e.g. Mock Exam 1">
             </div>
             
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 15px;">
+            <div class="responsive-form-grid" style="margin-bottom: 15px;">
                 <div class="form-group" style="margin-bottom: 0;">
                     <label>Course *</label>
                     <select id="umCourseInput" class="form-input" onchange="_populateUMAreaDropdown(this.value)">
@@ -1770,12 +1779,12 @@
                 <input type="text" id="umNotesInput" class="form-input" placeholder="e.g. Needs to cover recent topics">
             </div>
             
-            <button class="btn hover-lift" onclick="saveUpcomingMock()" style="width: 100%; background: var(--neon-blue); color: #000;">Save Upcoming Mock</button>
+            <button class="btn hover-lift" onclick="saveUpcomingMock()" style="width: 100%; background: var(--neon-blue); color: #fff;">Save Upcoming Mock</button>
         </div>
     </div>
     
-    <script src="auth.js?v=15"></script>
-    <script src="app.js?v=122"></script>
-    <script src="export.js?v=13"></script>
+    <script src="auth.js?v=16"></script>
+    <script src="app.js?v=127"></script>
+    <script src="export.js?v=15"></script>
 </body>
 </html>

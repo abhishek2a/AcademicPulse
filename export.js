@@ -1,40 +1,57 @@
 async function loadPdfLibraries() {
-    if (window.jspdf && window.jspdf.jsPDF && window.pdfjsLib) return;
-    
-    document.getElementById('loadingOverlay')?.classList.add('active');
-    
+    const isReady = () => Boolean(window.jspdf && window.jspdf.jsPDF && window.jspdf.jsPDF.API && typeof window.jspdf.jsPDF.API.autoTable === 'function');
+    if (isReady()) return true;
+
+    const overlay = document.getElementById('loadingOverlay');
+    overlay?.classList.add('active');
+
     const loadScript = (src) => new Promise((resolve, reject) => {
+        const existing = document.querySelector(`script[src="${src}"]`);
+        if (existing && existing.dataset.loaded === '1') return resolve();
         const s = document.createElement('script');
         s.src = src;
-        s.onload = resolve;
+        s.onload = () => { s.dataset.loaded = '1'; resolve(); };
         s.onerror = reject;
         document.head.appendChild(s);
     });
 
     try {
-        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
-        await Promise.all([
-            loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js'),
-            loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js')
-        ]);
+        if (!(window.jspdf && window.jspdf.jsPDF)) {
+            await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+        }
+        if (!isReady()) {
+            await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js');
+        }
+        if (!isReady()) {
+            throw new Error('jsPDF or autoTable plugin did not initialize.');
+        }
+        return true;
     } catch (e) {
         console.error("Error loading PDF scripts", e);
+        if (typeof window.addNotification === 'function') {
+            window.addNotification('PDF Export Failed', 'Could not load PDF libraries. Check your internet connection and try again.', 'warning');
+        } else {
+            alert('Could not load PDF export libraries. Please check your internet connection and try again.');
+        }
+        return false;
+    } finally {
+        overlay?.classList.remove('active');
     }
-    document.getElementById('loadingOverlay')?.classList.remove('active');
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-    setTimeout(() => {
-        const btnDaily = document.getElementById('btnExportDaily');
-        const btnStudy = document.getElementById('btnExportStudy');
-        const btnMonthly = document.getElementById('btnExportMonthly');
-        const btnAttendance = document.getElementById('btnExportAttendance');
-
-        if (btnDaily) btnDaily.addEventListener('click', async () => { await loadPdfLibraries(); generateDailyReport(); });
-        if (btnStudy) btnStudy.addEventListener('click', async () => { await loadPdfLibraries(); generateStudyReport(); });
-        if (btnMonthly) btnMonthly.addEventListener('click', async () => { await loadPdfLibraries(); generateMonthlyReport(); });
-        if (btnAttendance) btnAttendance.addEventListener('click', async () => { await loadPdfLibraries(); generateAttendanceReport(); });
-    }, 500);
+    const bindExport = (id, fn) => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.addEventListener('click', async () => {
+            if (!(await loadPdfLibraries())) return;
+            fn();
+        });
+    };
+    bindExport('btnExportDaily', generateDailyReport);
+    bindExport('btnExportStudy', generateStudyReport);
+    bindExport('btnExportMonthly', generateMonthlyReport);
+    bindExport('btnExportAttendance', generateAttendanceReport);
 });
 
 // ── Shared Session Data Helpers ─────────────────────────────────────
@@ -68,6 +85,27 @@ function getSessionDurationSecs(s) {
         if (isFinite(diff) && diff > 0) return diff;
     }
     return 0;
+}
+
+function getVisibleSessions() {
+    const all = AppState.sessions || [];
+    if (typeof window.isHiddenSession === 'function') {
+        return all.filter(s => !window.isHiddenSession(s));
+    }
+    return all;
+}
+
+function getVisibleSubjects() {
+    const all = AppState.subjects || [];
+    if (typeof window.isHiddenSubject === 'function') {
+        return all.filter(s => !window.isHiddenSubject(s));
+    }
+    return all;
+}
+
+function getExportSubject(id) {
+    if (typeof window.getSubjectById === 'function') return window.getSubjectById(id);
+    return (AppState.subjects || []).find(sub => sub.id === id);
 }
 
 const PDF_TYPE_LABELS = {
@@ -135,8 +173,8 @@ function generateDailyReport() {
     const todayStr = today.toLocaleDateString();
     const todayKey = typeof TimeUtils !== 'undefined' && TimeUtils.getDateKey ? TimeUtils.getDateKey(today) : `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
 
-    // Filter today's sessions safely
-    const todaysSessions = (AppState.sessions || []).filter(s => {
+    // Filter today's sessions safely (exclude hidden FR/CSEB courses)
+    const todaysSessions = getVisibleSessions().filter(s => {
         return getSessionDateKey(s) === todayKey;
     });
 
@@ -153,7 +191,7 @@ function generateDailyReport() {
         totalSeconds += dur;
         if (s.isFocusMode) focusSeconds += dur;
 
-        const subj = AppState.subjects.find(sub => sub.id === s.subjectId);
+        const subj = getExportSubject(s.subjectId);
         const subjName = subj ? subj.name : 'Unknown';
         subjectStats[subjName] = (subjectStats[subjName] || 0) + dur;
         
@@ -195,15 +233,19 @@ function generateDailyReport() {
     });
     
     const formatAMPM = (hr) => {
-        const ampm = hr >= 12 ? 'PM' : 'AM';
-        const h = hr % 12 || 12;
-        return `${h}:00 ${ampm} - ${h === 11 ? '12:00 PM' : hr === 23 ? '12:00 AM' : (h+1)+':00 '+ampm}`;
+        const fmt = (hour24) => {
+            const h24 = ((hour24 % 24) + 24) % 24;
+            const ampm = h24 >= 12 ? 'PM' : 'AM';
+            const h12 = h24 % 12 || 12;
+            return `${h12}:00 ${ampm}`;
+        };
+        return `${fmt(hr)} - ${fmt(hr + 1)}`;
     };
     const peakTimeStr = peakHour >= 0 ? formatAMPM(peakHour) : 'N/A';
 
     // Daily streak
     let streak = 0, cur = 0;
-    const studyDays = new Set((AppState.sessions || []).map(s => getSessionDateKey(s)).filter(Boolean));
+    const studyDays = new Set(getVisibleSessions().map(s => getSessionDateKey(s)).filter(Boolean));
     
     let checkDate = new Date();
     for (let i = 0; i < 365; i++) {
@@ -346,7 +388,7 @@ function generateDailyReport() {
                 h = h % 12 || 12;
                 timeStr = `${h}:${m} ${ampm}`;
             }
-            const subj = AppState.subjects.find(sub => sub.id === s.subjectId);
+            const subj = getExportSubject(s.subjectId);
             const subjName = subj ? subj.name : 'Unknown';
             let sessionName = (s.topics && s.topics.length > 0) ? s.topics.join(', ') : (s.topic || '');
             if (s.isFocusMode) {
@@ -421,7 +463,10 @@ function generateStudyReport() {
     const hourBlocks = {};
     const typePlatformStats = {};
 
-    (AppState.subjects || []).forEach(s => {
+    const visibleSubjects = getVisibleSubjects();
+    const visibleSessions = getVisibleSessions();
+
+    visibleSubjects.forEach(s => {
         subjectStats[s.id] = {
             name: s.name, course: s.course || 'ACCA', priority: s.priority,
             totalSeconds: 0, sessions: 0, lastStudied: null
@@ -433,12 +478,12 @@ function generateStudyReport() {
     const weekDays = new Set();
     const weekSessionsList = [];
 
-    (AppState.sessions || []).forEach(s => {
+    visibleSessions.forEach(s => {
         const dur = getSessionDurationSecs(s);
         totalSeconds += dur;
         if (s.isFocusMode) focusSeconds += dur;
 
-        const subj = AppState.subjects.find(sub => sub.id === s.subjectId);
+        const subj = getExportSubject(s.subjectId);
         if (subj && subj.course) coursesStudied.add(subj.course);
 
         const d = getSessionDate(s);
@@ -478,7 +523,7 @@ function generateStudyReport() {
     });
 
     const totalHours = (totalSeconds / 3600).toFixed(1);
-    const totalSessions = (AppState.sessions || []).length;
+    const totalSessions = visibleSessions.length;
     const focusScore = totalSeconds > 0 ? Math.round((focusSeconds / totalSeconds) * 100) : 0;
 
     // Peak study time
@@ -493,18 +538,21 @@ function generateStudyReport() {
     };
     const peakTimeStr = peakHour >= 0 ? formatAMPM(peakHour) : 'N/A';
 
-    // Study streak
-    let streak = 0, maxStreak = 0, cur = 0;
-    const studyDays = new Set((AppState.sessions || []).map(s => getSessionDateKey(s)).filter(Boolean));
-    let checkDate = new Date(); checkDate.setHours(0,0,0,0);
+    // Study streak (current streak stops at the first missed day prior to today)
+    let streak = 0, maxStreak = 0, cur = 0, stillCurrent = true;
+    const studyDays = new Set(visibleSessions.map(s => getSessionDateKey(s)).filter(Boolean));
+    let checkDate = new Date(); checkDate.setHours(0, 0, 0, 0);
     for (let i = 0; i < 365; i++) {
-        const dk = typeof TimeUtils !== 'undefined' && TimeUtils.getDateKey ? TimeUtils.getDateKey(checkDate) : `${checkDate.getFullYear()}-${String(checkDate.getMonth()+1).padStart(2,'0')}-${String(checkDate.getDate()).padStart(2,'0')}`;
-        if (studyDays.has(dk)) { 
-            cur++; 
-            if (i === 0 || cur > streak) streak = cur; 
-            maxStreak = Math.max(maxStreak, cur); 
-        } else { 
-            if (i > 0) { cur = 0; } 
+        const dk = typeof TimeUtils !== 'undefined' && TimeUtils.getDateKey ? TimeUtils.getDateKey(checkDate) : `${checkDate.getFullYear()}-${String(checkDate.getMonth() + 1).padStart(2, '0')}-${String(checkDate.getDate()).padStart(2, '0')}`;
+        if (studyDays.has(dk)) {
+            cur++;
+            if (stillCurrent) streak = cur;
+            maxStreak = Math.max(maxStreak, cur);
+        } else {
+            if (i > 0) {
+                cur = 0;
+                stillCurrent = false;
+            }
         }
         checkDate.setDate(checkDate.getDate() - 1);
     }
@@ -678,7 +726,7 @@ function generateStudyReport() {
                 h = h % 12 || 12;
                 timeStr = `${h}:${m} ${ampm}`;
             }
-            const subj = AppState.subjects.find(sub => sub.id === s.subjectId);
+            const subj = getExportSubject(s.subjectId);
             const subjName = subj ? subj.name : 'Unknown';
             let sessionName = (s.topics && s.topics.length > 0) ? s.topics.join(', ') : (s.topic || '');
             if (s.isFocusMode) {
@@ -753,7 +801,7 @@ function generateMonthlyReport() {
     let goalMetDays = 0;
     const monthSessionsList = [];
 
-    (AppState.sessions || []).forEach(s => {
+    getVisibleSessions().forEach(s => {
         const d = getSessionDate(s);
         if (!d) return;
 
@@ -767,7 +815,7 @@ function generateMonthlyReport() {
             daysMap[dk] = (daysMap[dk] || 0) + dur;
             daySessionCount[dk] = (daySessionCount[dk] || 0) + 1;
 
-            const subj = AppState.subjects.find(sub => sub.id === s.subjectId);
+            const subj = getExportSubject(s.subjectId);
             const subjName = subj ? subj.name : 'Unknown';
             subjectMonthMap[subjName] = (subjectMonthMap[subjName] || 0) + dur;
 
@@ -958,7 +1006,7 @@ function generateMonthlyReport() {
                 const hrs = Math.floor(daysMap[dk] / 3600);
                 const mins = Math.floor((daysMap[dk] % 3600) / 60);
                 const sessCount = daySessionCount[dk] || 0;
-                const goalMet = (daysMap[dk] / 3600) >= dailyTarget ? '✓' : '✗';
+                const goalMet = (daysMap[dk] / 3600) >= dailyTarget ? 'Yes' : 'No';
                 const att = (AppState.attendance && AppState.attendance[dk]) || 'Not Marked';
                 const attDisplay = att.charAt(0).toUpperCase() + att.slice(1);
                 return [dk, `${hrs}h ${mins}m`, `${sessCount}`, goalMet, attDisplay];
@@ -969,8 +1017,8 @@ function generateMonthlyReport() {
             alternateRowStyles: { fillColor: [248, 248, 248] },
             didParseCell: function(data) {
                 if (data.section === 'body' && data.column.index === 3) {
-                    if (data.cell.raw === '✓') data.cell.styles.textColor = [48, 209, 88];
-                    if (data.cell.raw === '✗') data.cell.styles.textColor = [255, 69, 58];
+                    if (data.cell.raw === 'Yes') data.cell.styles.textColor = [48, 209, 88];
+                    if (data.cell.raw === 'No') data.cell.styles.textColor = [255, 69, 58];
                 }
                 if (data.section === 'body' && data.column.index === 4) {
                     if (data.cell.raw === 'Present') data.cell.styles.textColor = [48, 209, 88];
@@ -1008,7 +1056,7 @@ function generateMonthlyReport() {
                 h = h % 12 || 12;
                 timeStr = `${h}:${m} ${ampm}`;
             }
-            const subj = AppState.subjects.find(sub => sub.id === s.subjectId);
+            const subj = getExportSubject(s.subjectId);
             const subjName = subj ? subj.name : 'Unknown';
             let sessionName = (s.topics && s.topics.length > 0) ? s.topics.join(', ') : (s.topic || '');
             if (s.isFocusMode) {
@@ -1078,7 +1126,7 @@ function generateAttendanceReport() {
 
     // Cross-reference: study hours on present days
     const sessionsByDay = {};
-    (AppState.sessions || []).forEach(s => {
+    getVisibleSessions().forEach(s => {
         const dk = getSessionDateKey(s);
         if (!dk) return;
         const dur = getSessionDurationSecs(s);
@@ -1121,7 +1169,8 @@ function generateAttendanceReport() {
         const wk = weekStart.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
         if (!weekMap[wk]) weekMap[wk] = { present: 0, absent: 0, leave: 0, studySecs: 0 };
         const status = AppState.attendance[dKey];
-        if (status === 'present') { weekMap[wk].present++; weekMap[wk].studySecs += (sessionsByDay[dKey] || 0); }
+        weekMap[wk].studySecs += (sessionsByDay[dKey] || 0);
+        if (status === 'present') weekMap[wk].present++;
         else if (status === 'absent') weekMap[wk].absent++;
         else if (status === 'leave') weekMap[wk].leave++;
     });

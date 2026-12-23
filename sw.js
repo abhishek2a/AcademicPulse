@@ -1,12 +1,12 @@
-﻿const CACHE_NAME = 'academicpulse-v1.1.00';
+﻿const CACHE_NAME = 'academicpulse-v1.2.04';
 
 const STATIC_ASSETS = [
     'index.html',
-    'style.css?v=25',
-    'app.js?v=122',
-    'auth.js?v=15',
-    'export.js?v=13',
-    'manifest.json',
+    'style.css?v=27',
+    'app.js?v=127',
+    'auth.js?v=16',
+    'export.js?v=15',
+    'manifest.json?v=21',
     'icon.svg'
 ];
 
@@ -35,9 +35,45 @@ self.addEventListener('fetch', (event) => {
     // Ignore non-GET and extension requests
     if (event.request.method !== 'GET' || url.protocol === 'chrome-extension:') return;
 
-    // Cache First for static assets — match by pathname + search (handles ?v= versioned URLs)
+    // Never cache version check endpoint (uses unique ?t= timestamps)
+    if (url.pathname.endsWith('version.json')) {
+        event.respondWith(
+            fetch(event.request).catch(() => new Response('{"error":"offline"}', {
+                status: 503,
+                headers: { 'Content-Type': 'application/json' }
+            }))
+        );
+        return;
+    }
+
+    // Network First for HTML / navigation requests so updates to index.html arrive immediately
+    const isNavigation = event.request.mode === 'navigate'
+        || url.pathname.endsWith('/index.html')
+        || url.pathname === '/'
+        || url.pathname.endsWith('/')
+        || event.request.headers.get('accept')?.includes('text/html');
+
+    if (isNavigation) {
+        event.respondWith(
+            fetch(event.request)
+                .then(response => {
+                    if (response && response.ok && response.type === 'basic') {
+                        const responseClone = response.clone();
+                        caches.open(CACHE_NAME).then(cache => {
+                            cache.put('index.html', responseClone);
+                        });
+                    }
+                    return response;
+                })
+                .catch(() => caches.match(event.request).then(r => r || caches.match('index.html')))
+        );
+        return;
+    }
+
+    // Cache First for versioned static assets — match by pathname + search
     const fullPath = url.pathname + url.search;
     const isStaticAsset = STATIC_ASSETS.some(asset => {
+        if (asset === 'index.html') return false;
         return fullPath.endsWith(asset) || url.pathname.endsWith(asset.split('?')[0]);
     });
 
@@ -45,10 +81,13 @@ self.addEventListener('fetch', (event) => {
         event.respondWith(
             caches.match(event.request).then(response => {
                 return response || fetch(event.request).then(fetchRes => {
-                    return caches.open(CACHE_NAME).then(cache => {
-                        cache.put(event.request, fetchRes.clone());
-                        return fetchRes;
-                    });
+                    if (fetchRes && fetchRes.ok && (fetchRes.type === 'basic' || fetchRes.type === 'default')) {
+                        const resClone = fetchRes.clone();
+                        caches.open(CACHE_NAME).then(cache => {
+                            cache.put(event.request, resClone);
+                        });
+                    }
+                    return fetchRes;
                 }).catch(() => {
                     // Fallback to cache without query string if versioned fetch fails offline
                     return caches.match(url.pathname);
@@ -63,7 +102,7 @@ self.addEventListener('fetch', (event) => {
         fetch(event.request)
             .then(response => {
                 // Clone and cache successful GET responses
-                if (response && response.status === 200 && response.type === 'basic') {
+                if (response && response.ok && response.type === 'basic') {
                     const responseClone = response.clone();
                     caches.open(CACHE_NAME).then(cache => {
                         cache.put(event.request, responseClone);
@@ -75,10 +114,6 @@ self.addEventListener('fetch', (event) => {
                 // Offline fallback: try cache
                 return caches.match(event.request).then(cachedResponse => {
                     if (cachedResponse) return cachedResponse;
-                    // If HTML request fails, return cached index.html
-                    if (event.request.headers.get('accept')?.includes('text/html')) {
-                        return caches.match('index.html');
-                    }
                     return new Response('Network error occurred', {
                         status: 408,
                         headers: { 'Content-Type': 'text/plain' }
@@ -88,9 +123,9 @@ self.addEventListener('fetch', (event) => {
     );
 });
 
-// Handle update check requests from the application
+// Handle update activation requests from the application
 self.addEventListener('message', (event) => {
-    if (event.data && event.data.action === 'skipWaiting') {
+    if (event.data && (event.data.action === 'skipWaiting' || event.data.type === 'SKIP_WAITING')) {
         self.skipWaiting();
     }
 });

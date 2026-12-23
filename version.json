@@ -1,14 +1,12 @@
 {
-  "version": "v1.1.00",
-  "build": "2026.11.15-stable",
-  "title": "v1.1.00 — Focus Timer Without Limit, Timezone-Safe Streaks & UI Polish",
-  "description": "AcademicPulse v1.1.00 introduces open-ended study in Focus Mode with live hour tracking and 1-click recording, timezone-safe streak calculations for IST, mobile touch optimizations, and analytics-exclusive AI guidance.",
+  "version": "v1.2.04",
+  "build": "2026.12.23-stable",
+  "title": "v1.2.04 — ACCA Audit & Assurance (AA) Edition & Final Release Polish",
+  "description": "AcademicPulse v1.2.04 delivers reliability, security, chart theming, offline sync, and performance improvements for ACCA Audit & Assurance (AA).",
   "features": [
-    "<div style='margin-bottom:8px'><b>♾️ Focus Timer Without Limit (Open Study Mode)</b></div>Study without duration ceilings! The new open-ended count-up timer in Focus Mode lets you study for any number of hours, formatted dynamically in HH:MM:SS with real-time accumulated hours tracking.",
-    "<div style='margin-bottom:8px'><b>🏁 1-Click Finish & Record Action</b></div>Added a prominent 'Finish & Record' button that immediately pauses your open timer session and pre-fills your exact hours and minutes into your permanent study logs.",
-    "<div style='margin-bottom:8px'><b>🛡️ Anti-Loss Timer Protection</b></div>Stopping or resetting an open study session now preserves your accumulated study time and automatically prompts you to log it, preventing any accidental loss of study hours.",
-    "<div style='margin-bottom:8px'><b>🔥 Timezone-Safe Streak Tracking (IST / UTC+)</b></div>Study streaks and attendance streaks now calculate using local calendar dates rather than UTC midnight, completely eliminating off-by-one streak breaks for users in UTC+ time zones.",
-    "<div style='margin-bottom:8px'><b>⚡ Mobile & UI Optimization</b></div>Enhanced touch manipulation across mobile screens, restored smooth scrolling on heatmaps and tables, integrated safe-area insets for notched phones, and improved light theme text contrast.",
-    "<div style='margin-bottom:8px'><b>🤖 Standard & Topic AI Guidance in Analytics</b></div>Integrated syllabus-standard and topic-wise AI study guidance exclusively in the Analytics view, accompanied by course hub isolation and clean chart destruction lifecycles."
+    "<div style='margin-bottom:8px'><b>📚 ACCA Audit &amp; Assurance (AA) Syllabus</b></div>Fresh 5-area AA syllabus (33 topics across Framework &amp; Ethics, Planning &amp; Risk Assessment, Internal Control, Audit Evidence, and Review &amp; Reporting) starting at 0% with final exam countdown for 1 Mar 2027.",
+    "<div style='margin-bottom:8px'><b>📅 Preloaded AA Class Schedule &amp; Timetable Tab</b></div>All 27 live classes (94.5 hrs), 6 weekly exams, and all 5 catchup day blocks (21 Dec 2026 – 10 Feb 2027, switching to 9:30 AM – 1:00 PM on 29 Jan) are preloaded into Planner, Today's Schedule, and Attendance.",
+    "<div style='margin-bottom:8px'><b>🤖 AA-Tuned AI Recommendations</b></div>Analytics AI guidance targets Audit &amp; Assurance topics and ISA standards with accurate ISA code matching and Section A &amp; B exam tips.",
+    "<div style='margin-bottom:8px'><b>⚡ Reliability &amp; Performance Polish</b></div>Hardened cloud sync &amp; offline updates, restored Focus Mode reload persistence, theme-aware reused charts, XSS hardening, PDF streak fixes, mobile table/nav polish, and faster DOM updates."
   ]
 }

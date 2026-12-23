@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Activity Tracker & Study Manager v3.0
  */
 
@@ -50,11 +50,11 @@ const debouncedRenderAttendance= debounce(() => renderAttendance(),120);
 
 const DEFAULT_SUBJECTS = [
     // ACCA Subjects
-    { id: generateId(), name: 'Financial Reporting (FR)', course: 'ACCA', color: '#0A84FF', priority: 'High', targetHours: 38, totalHours: 0 }
+    { id: generateId(), name: 'Audit & Assurance (AA)', course: 'ACCA', color: '#0A84FF', priority: 'High', targetHours: 38, totalHours: 0 }
 ];
 
 const EXAMS = [
-    { category: 'ACCA · FINAL EXAM', date: '2026-12-10T00:00:00', title: 'Financial Reporting (FR)', subtext: 'Dec 2026 Exam Session' }
+    { category: 'ACCA · FINAL EXAM', date: '2027-03-01T00:00:00', title: 'Audit & Assurance (AA)', subtext: 'Mar 2027 Exam Session' }
 ];
 
 const AppState = {
@@ -72,8 +72,10 @@ const AppState = {
     workoutQuestions: [],
     workoutStats: { totalDone: 0, totalCorrect: 0 },
     upcomingMocks: [],
-    currentVersion: 'v1.1.00',
-    dataVersion: 2,
+    currentVersion: 'v1.2.04',
+    dataVersion: 4,
+    aaFreshPurged: false,
+    aaScheduleSeeded: false,
     availableUpdate: null,
     analyticsCache: null
 };
@@ -92,6 +94,36 @@ const appCache = {
 function escapeHtml(str) {
     if (!str) return '';
     return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+// Allow only http:/https: URLs in href attributes
+function safeUrl(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    try {
+        const parsed = new URL(trimmed, window.location.href);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            return escapeHtml(parsed.href);
+        }
+    } catch (e) {}
+    return '';
+}
+
+// Resolve CSS custom properties for Canvas/Chart.js rendering
+function cssVar(name, fallback = '') {
+    if (typeof getComputedStyle !== 'function' || !document.body) return fallback;
+    return getComputedStyle(document.body).getPropertyValue(name).trim() || fallback;
+}
+
+// Parse YYYY-MM-DD strictly in local time (avoid UTC day shift)
+function parseLocalDate(str) {
+    if (!str) return null;
+    if (str instanceof Date) return isNaN(str.getTime()) ? null : new Date(str.getTime());
+    const m = String(str).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const d = new Date(str);
+    return isNaN(d.getTime()) ? null : d;
 }
 
 const Storage = {
@@ -142,18 +174,6 @@ const TimeUtils = {
     }
 };
 
-function updateSessionBadges(id) {
-    const b1 = document.getElementById('currentSessionBadge');
-    const b2 = document.getElementById('timerSessionBadge');
-    if (id) {
-        if(b1) { b1.textContent = `Active: ${id}`; b1.style.display = 'block'; }
-        if(b2) { b2.textContent = `Active: ${id}`; b2.style.display = 'block'; }
-    } else {
-        if(b1) b1.style.display = 'none';
-        if(b2) b2.style.display = 'none';
-    }
-}
-
 // ==========================================
 // DATA MANAGEMENT
 // ==========================================
@@ -171,6 +191,23 @@ function getSubjectById(id) {
 function invalidateSubjectCache() {
     _subjectCacheMap = null;
 }
+window.getSubjectById = getSubjectById;
+
+const FR_LEGACY_CATEGORIES = new Set([
+    'Standards', 'Core Topics', 'IAS Standards', 'IFRS Standards', 'Consolidation', 'Interpretation'
+]);
+
+const FR_TOPIC_NAMES = new Set([
+    'IAS 2 (Inventories)', 'IAS 10 (Events After Reporting)', 'IAS 27 (Separate FS)',
+    'IAS 41 (Agriculture)', 'IFRS 13 (Fair Value)', 'IFRS 5 (Non-current Assets)',
+    'IFRS 18 (Presentation)', 'IAS 36 (Impairment)', 'IAS 37 (Provisions)',
+    'IFRS 16 (Leases)', 'IFRS 9 (Financial Instruments)', 'IFRS 9 (Hedging)',
+    'IAS 8 (Accounting Policies)', 'IAS 12 (Deferred Tax)', 'IFRS 15 (Revenue)',
+    'IAS 16 (PPE)', 'IAS 38 (Intangibles)', 'IAS 40 (Investment Property)',
+    'IAS 23 (Borrowing Costs)', 'IAS 33 (EPS)', 'IAS 20 (Gov Grants)',
+    'IAS 21 (Foreign Exchange)', 'CONCEPTUAL FRAMEWORK', 'FS PREPARATION',
+    'CONSOLIDATION', 'CASHFLOW STATEMENT', 'INTERPRETATION'
+]);
 
 function isCsebSubject(s) {
     if (!s) return false;
@@ -182,6 +219,221 @@ function isCsebSubject(s) {
         'kcs act', 'general english', 'general knowledge', 'reasoning'
     ];
     return csebKeywords.some(k => name.includes(k));
+}
+
+function isFrSubject(s) {
+    if (!s) return false;
+    if (s.course === 'FR') return true;
+    const name = (s.name || '').toLowerCase();
+    return name.includes('financial reporting') || name.includes('(fr)') || /\bfr\b/i.test(name);
+}
+
+function isHiddenSubject(s) {
+    return isCsebSubject(s) || isFrSubject(s);
+}
+
+function isHiddenSession(s) {
+    if (!s) return true;
+    if (s.course === 'CSEB' || s.course === 'FR') return true;
+    const subj = getSubjectById(s.subjectId);
+    if (subj && isHiddenSubject(subj)) return true;
+    if (!subj) {
+        const topics = [s.topic, ...(Array.isArray(s.topics) ? s.topics : [])].filter(Boolean);
+        if (topics.some(t => FR_TOPIC_NAMES.has(t))) return true;
+        if (/\bfinancial reporting\b|\(fr\)|\bcseb\b/i.test((s.notes || '') + ' ' + (s.topic || ''))) return true;
+    }
+    return false;
+}
+
+function isHiddenScheduleItem(item) {
+    if (!item) return true;
+    if (item.course === 'CSEB' || item.course === 'FR') return true;
+    if (item.subjectId) {
+        const subj = getSubjectById(item.subjectId);
+        if (subj && isHiddenSubject(subj)) return true;
+    }
+    if (/\bfinancial reporting\b|\(fr\)|\bcseb\b/i.test(item.title || '')) return true;
+    return false;
+}
+
+function isHiddenMock(m) {
+    if (!m) return true;
+    if (m.course === 'CSEB' || m.course === 'FR') return true;
+    if (m.subjectId && isHiddenSubject(getSubjectById(m.subjectId))) return true;
+    if (m.syllabusArea && FR_LEGACY_CATEGORIES.has(m.syllabusArea)) return true;
+    if (m.topic && FR_TOPIC_NAMES.has(m.topic)) return true;
+    if (Array.isArray(m.topicsCovered) && m.topicsCovered.length > 0 && m.topicsCovered.every(t => FR_TOPIC_NAMES.has(t))) return true;
+    if (/\bfinancial reporting\b|\(fr\)|\bcseb\b/i.test(m.name || '')) return true;
+    return false;
+}
+
+function isHiddenPractice(p) {
+    if (!p) return true;
+    if (p.course === 'CSEB' || p.course === 'FR') return true;
+    if (p.syllabusArea && FR_LEGACY_CATEGORIES.has(p.syllabusArea)) return true;
+    if (p.topic && FR_TOPIC_NAMES.has(p.topic)) return true;
+    return false;
+}
+
+function isHiddenWorkoutQuestion(q) {
+    if (!q) return true;
+    if (q.course === 'CSEB' || q.course === 'FR') return true;
+    if (q.subject && (FR_LEGACY_CATEGORIES.has(q.subject) || FR_TOPIC_NAMES.has(q.subject))) return true;
+    if (q.subtopic && FR_TOPIC_NAMES.has(q.subtopic)) return true;
+    if (/\bfinancial reporting\b|\(fr\)|\bcseb\b/i.test(q.subject || '')) return true;
+    return false;
+}
+
+function getAaSubject() {
+    const visible = (AppState.subjects || []).filter(s => s && !isHiddenSubject(s));
+    return visible.find(s => /audit|\(aa\)|\baa\b/i.test(s.name || '')) || visible[0] || null;
+}
+
+window.isHiddenSession = isHiddenSession;
+window.isHiddenSubject = isHiddenSubject;
+
+const AA_SCHEDULE_SEED_KEY = 'cseb_aa_schedule_seeded_v1';
+const AA_FRESH_PURGE_KEY = 'cseb_aa_fresh_purge_v1';
+const AA_FRESH_START_ISO = '2026-12-21';
+const AA_FRESH_START_DATE = new Date('2026-12-21T00:00:00');
+
+const AA_CLASS_SCHEDULE_PHASES = [
+    {
+        title: 'Phase 1 · 21 Dec 2026 – 17 Jan 2027',
+        shiftLabel: 'Afternoon Shift · 2:00 PM – 5:30 PM',
+        rows: [
+            { kind: 'class', date: '2026-12-21', label: '21-12-26', title: 'Audit Risk', topics: ['Audit Risk'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2026-12-22', label: '22-12-26', title: 'Audit Risk', topics: ['Audit Risk'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2026-12-23', label: '23-12-26', title: 'Audit Risk', topics: ['Audit Risk'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2026-12-24', label: '24-12-26', title: 'Audit Risk', topics: ['Audit Risk'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'catchup', startDate: '2026-12-25', endDate: '2027-01-03', label: '25-12-26 TO 03-01-27', title: 'Catchup Days' },
+            { kind: 'class', date: '2027-01-04', label: '04-01-27', title: 'Audit Risk, Weekly Exam', topics: ['Audit Risk'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: true },
+            { kind: 'class', date: '2027-01-05', label: '05-01-27', title: 'Audit Risk, Substantive Procedure', topics: ['Audit Risk', 'Substantive Procedure'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-01-06', label: '06-01-27', title: 'Substantive Procedure', topics: ['Substantive Procedure'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-01-07', label: '07-01-27', title: 'Substantive Procedure', topics: ['Substantive Procedure'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-01-08', label: '08-01-27', title: 'Substantive Procedure', topics: ['Substantive Procedure'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-01-09', label: '09-01-27', title: 'Substantive Procedure, Weekly Exam', topics: ['Substantive Procedure'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: true },
+            { kind: 'catchup', startDate: '2027-01-10', endDate: '2027-01-17', label: '10-01-27 TO 17-01-27', title: 'Catchup Days' }
+        ]
+    },
+    {
+        title: 'Phase 2 · 18 Jan 2027 – 02 Feb 2027',
+        shiftLabel: '2:00 PM – 5:30 PM → switches to 9:30 AM – 1:00 PM on 29 Jan',
+        rows: [
+            { kind: 'class', date: '2027-01-18', label: '18-01-27', title: 'Substantive Procedure, Weekly Exam', topics: ['Substantive Procedure'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: true },
+            { kind: 'class', date: '2027-01-19', label: '19-01-27', title: 'Substantive Procedure', topics: ['Substantive Procedure'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-01-20', label: '20-01-27', title: 'Substantive Procedure, Reporting', topics: ['Substantive Procedure', 'Reporting'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-01-21', label: '21-01-27', title: 'Reporting', topics: ['Reporting'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-01-22', label: '22-01-27', title: 'Reporting, Internal Control', topics: ['Reporting', 'Internal Control'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-01-23', label: '23-01-27', title: 'Internal Control, Weekly Exam', topics: ['Internal Control'], startTime: '14:00', endTime: '17:30', hasWeeklyExam: true },
+            { kind: 'catchup', startDate: '2027-01-24', endDate: '2027-01-28', label: '24-01-27 TO 28-01-27', title: 'Catchup Days' },
+            { kind: 'class', date: '2027-01-29', label: '29-01-27', title: 'Internal Control', topics: ['Internal Control'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: false, shiftChange: true },
+            { kind: 'class', date: '2027-01-30', label: '30-01-27', title: 'Internal Control, Weekly Exam', topics: ['Internal Control'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: true },
+            { kind: 'catchup', startDate: '2027-01-31', endDate: '2027-01-31', label: '31-01-27', title: 'Catchup Day' },
+            { kind: 'class', date: '2027-02-01', label: '01-02-27', title: 'Internal Control', topics: ['Internal Control'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-02-02', label: '02-02-27', title: 'Internal Control', topics: ['Internal Control'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: false }
+        ]
+    },
+    {
+        title: 'Phase 3 · 03 Feb 2027 – 10 Feb 2027',
+        shiftLabel: 'Morning Shift · 9:30 AM – 1:00 PM',
+        rows: [
+            { kind: 'class', date: '2027-02-03', label: '03-02-27', title: 'Internal Control', topics: ['Internal Control'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-02-04', label: '04-02-27', title: 'Internal Control', topics: ['Internal Control'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-02-05', label: '05-02-27', title: 'Internal Control', topics: ['Internal Control'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-02-06', label: '06-02-27', title: 'Ethics, Weekly Exam', topics: ['Ethics'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: true },
+            { kind: 'catchup', startDate: '2027-02-07', endDate: '2027-02-07', label: '07-02-27', title: 'Catchup Day' },
+            { kind: 'class', date: '2027-02-08', label: '08-02-27', title: 'Ethics', topics: ['Ethics'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-02-09', label: '09-02-27', title: 'Corporate Governance', topics: ['Corporate Governance'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: false },
+            { kind: 'class', date: '2027-02-10', label: '10-02-27', title: 'Quality Management', topics: ['Quality Management'], startTime: '09:30', endTime: '13:00', hasWeeklyExam: false }
+        ]
+    }
+];
+
+function buildAaScheduleEntries(aaSubjId) {
+    const entries = [];
+    const expandDates = (startStr, endStr) => {
+        const out = [];
+        const [sy, sm, sd] = startStr.split('-').map(Number);
+        const [ey, em, ed] = endStr.split('-').map(Number);
+        const cur = new Date(sy, sm - 1, sd, 12, 0, 0);
+        const end = new Date(ey, em - 1, ed, 12, 0, 0);
+        while (cur <= end) {
+            out.push(TimeUtils.getDateKey(cur));
+            cur.setDate(cur.getDate() + 1);
+        }
+        return out;
+    };
+
+    AA_CLASS_SCHEDULE_PHASES.forEach(phase => {
+        phase.rows.forEach(row => {
+            if (row.kind === 'class') {
+                entries.push({
+                    id: 'aa_sched_' + row.date + '_class',
+                    type: 'class',
+                    course: 'ACCA',
+                    subjectId: aaSubjId,
+                    topics: [...row.topics],
+                    topic: row.topics[0] || '',
+                    title: row.title,
+                    date: row.date,
+                    startTime: row.startTime,
+                    endTime: row.endTime,
+                    hasWeeklyExam: !!row.hasWeeklyExam,
+                    classPlatform: '',
+                    classLink: '',
+                    status: 'pending'
+                });
+            } else if (row.kind === 'catchup') {
+                const dates = expandDates(row.startDate, row.endDate);
+                dates.forEach(dk => {
+                    entries.push({
+                        id: 'aa_sched_' + dk + '_catchup',
+                        type: 'revision',
+                        course: 'ACCA',
+                        subjectId: aaSubjId,
+                        topics: [],
+                        topic: '',
+                        title: row.title + ' (' + row.label + ')',
+                        date: dk,
+                        startTime: '00:00',
+                        endTime: '00:00',
+                        isCatchup: true,
+                        revisionMethod: 'practice_problems',
+                        revisionIntensity: 'active',
+                        status: 'pending'
+                    });
+                });
+            }
+        });
+    });
+    return entries;
+}
+
+function seedAaClassSchedule(forceRestore = false) {
+    if (!forceRestore && (AppState.aaScheduleSeeded || localStorage.getItem(AA_SCHEDULE_SEED_KEY) === '1')) return 0;
+    const aaSubj = getAaSubject();
+    if (!aaSubj) return 0;
+    if (!Array.isArray(AppState.schedule)) AppState.schedule = [];
+    const existingIds = new Set(AppState.schedule.map(s => s && s.id).filter(Boolean));
+    const entries = buildAaScheduleEntries(aaSubj.id);
+    let added = 0;
+    entries.forEach(entry => {
+        if (!existingIds.has(entry.id)) {
+            AppState.schedule.push(entry);
+            added++;
+        }
+    });
+    const newlySeeded = !AppState.aaScheduleSeeded;
+    AppState.aaScheduleSeeded = true;
+    localStorage.setItem(AA_SCHEDULE_SEED_KEY, '1');
+    if (added > 0) {
+        saveData('schedule');
+    }
+    if (newlySeeded) {
+        saveData('system');
+    }
+    return added;
 }
 
 function loadData() {
@@ -199,16 +451,18 @@ function loadData() {
 
         if (isCsebSubject(s)) {
             if (s.course !== 'CSEB') { s.course = 'CSEB'; changed = true; }
+        } else if (isFrSubject(s)) {
+            if (s.course !== 'FR') { s.course = 'FR'; changed = true; }
         } else if (!s.course) {
             s.course = 'ACCA';
             changed = true;
         }
     });
 
-    // Ensure at least default ACCA subject is present if no ACCA subjects exist
-    const hasAcca = AppState.subjects.some(s => !isCsebSubject(s));
-    if (!hasAcca) {
-        AppState.subjects.push(...DEFAULT_SUBJECTS);
+    // Ensure Audit & Assurance (AA) default subject exists when no visible ACCA subject is present
+    const hasVisibleAcca = AppState.subjects.some(s => s && !isHiddenSubject(s));
+    if (!hasVisibleAcca) {
+        AppState.subjects.push(...DEFAULT_SUBJECTS.map(d => ({ ...d, id: generateId() })));
         changed = true;
     }
     if (changed) saveData('subjects');
@@ -234,10 +488,10 @@ function loadData() {
     AppState.workoutQuestions = Storage.get(STORAGE_KEYS.WORKOUT, []);
     AppState.upcomingMocks = Storage.get(STORAGE_KEYS.UPCOMING_MOCKS, []);
     
-    // Sort workout questions permanently by topic
+    // Sort workout questions permanently by topic (delimited key prevents collisions)
     AppState.workoutQuestions.sort((a, b) => {
-        const topicA = (a.course || '') + (a.subject || '') + (a.subtopic || '');
-        const topicB = (b.course || '') + (b.subject || '') + (b.subtopic || '');
+        const topicA = [a.course || '', a.subject || '', a.subtopic || ''].join('|');
+        const topicB = [b.course || '', b.subject || '', b.subtopic || ''].join('|');
         if (topicA === topicB) {
             return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
         }
@@ -490,78 +744,296 @@ function loadData() {
         saveData('csebSyllabus');
     }
 
-    // ACCA FR Topics — 23 authorised topics (18 Standards + 5 Core Topics)
-    if (Object.keys(AppState.accaTopics).length === 0) {
-        AppState.accaTopics = buildDefaultAccaTopics();
-        saveData('accaTopics');
+    AppState.aaFreshPurged = !!sysState.aaFreshPurged || localStorage.getItem(AA_FRESH_PURGE_KEY) === '1';
+    AppState.aaScheduleSeeded = !!sysState.aaScheduleSeeded || localStorage.getItem(AA_SCHEDULE_SEED_KEY) === '1';
+
+    // Check if any FR data remains (e.g. first load on v1.2.01 or synced from older device)
+    const hasLegacyFrTopics = Object.keys(AppState.accaTopics || {}).some(c => FR_LEGACY_CATEGORIES.has(c)) ||
+        Object.values(AppState.accaTopics || {}).flat().some(t => t && FR_TOPIC_NAMES.has(t.name));
+    const hasLegacyFrRecords = (AppState.subjects || []).some(isFrSubject) ||
+        (AppState.sessions || []).some(s => s && !isCsebSessionCheck(s) && (isFrSubject(getSubjectById(s.subjectId)) || s.course === 'FR')) ||
+        (AppState.mockTests || []).some(m => m && m.course !== 'CSEB' && (m.course === 'FR' || FR_LEGACY_CATEGORIES.has(m.syllabusArea) || FR_TOPIC_NAMES.has(m.topic))) ||
+        (AppState.workoutQuestions || []).some(q => q && q.course !== 'CSEB' && (q.course === 'FR' || FR_LEGACY_CATEGORIES.has(q.subject) || FR_TOPIC_NAMES.has(q.subject) || FR_TOPIC_NAMES.has(q.subtopic))) ||
+        hasLegacyFrTopics ||
+        !!localStorage.getItem('cseb_fr_topics_backup');
+
+    if (!AppState.aaFreshPurged || hasLegacyFrRecords) {
+        purgeFrDataForAaFreshStart(false);
     } else {
-        // Migration: rebuild to ONLY the 17 authorised topics, preserving completion state
+        localStorage.setItem(AA_FRESH_PURGE_KEY, '1');
+        // Ensure all core AA categories/topics exist without wiping user-added AA topics
         const defaults = buildDefaultAccaTopics();
-        // Collect existing completion states by topic name (any category)
-        const existingCompletion = {};
-        Object.values(AppState.accaTopics).flat().forEach(t => {
-            existingCompletion[t.name] = t.completed || false;
-        });
-        // Rebuild from scratch — carry over completion, strip everything else
-        const rebuilt = {};
-        Object.entries(defaults).forEach(([cat, topics]) => {
-            rebuilt[cat] = topics.map(t => ({
-                ...t,
-                completed: existingCompletion[t.name] ?? t.completed
-            }));
-        });
-        AppState.accaTopics = rebuilt;
-        saveData('accaTopics');
+        let topicsChanged = false;
+        if (Object.keys(AppState.accaTopics || {}).length === 0) {
+            AppState.accaTopics = defaults;
+            topicsChanged = true;
+        } else {
+            Object.entries(defaults).forEach(([cat, topics]) => {
+                if (!Array.isArray(AppState.accaTopics[cat])) {
+                    AppState.accaTopics[cat] = topics.map(t => ({ ...t }));
+                    topicsChanged = true;
+                } else {
+                    topics.forEach(dt => {
+                        if (!AppState.accaTopics[cat].some(t => t && t.name === dt.name)) {
+                            AppState.accaTopics[cat].push({ ...dt });
+                            topicsChanged = true;
+                        }
+                    });
+                }
+            });
+        }
+        if (topicsChanged) saveData('accaTopics');
+        seedAaClassSchedule(false);
     }
 }
 
+function isCsebSessionCheck(s) {
+    if (!s) return false;
+    if (s.course === 'CSEB') return true;
+    const subj = getSubjectById(s.subjectId);
+    return !!(subj && isCsebSubject(subj));
+}
+
+function purgeFrDataForAaFreshStart(resetAllAaProgress = false) {
+    const frSubjectIds = new Set((AppState.subjects || []).filter(isFrSubject).map(s => s.id));
+    const csebSubjectIds = new Set((AppState.subjects || []).filter(isCsebSubject).map(s => s.id));
+
+    const isPreAaDate = (raw) => {
+        if (!raw) return true;
+        const d = new Date(raw);
+        if (isNaN(d.getTime())) return true;
+        return d < AA_FRESH_START_DATE;
+    };
+
+    const hasFrText = (str) => /\bfinancial reporting\b|\(fr\)|\bfr\b/i.test(str || '');
+
+    // 1. Sessions: remove ALL FR and pre-AA non-CSEB sessions
+    AppState.sessions = (AppState.sessions || []).filter(s => {
+        if (!s) return false;
+        if (csebSubjectIds.has(s.subjectId) || s.course === 'CSEB') return true; // keep CSEB hidden untouched
+        if (resetAllAaProgress) return false;
+        if (frSubjectIds.has(s.subjectId) || s.course === 'FR') return false;
+        const subj = getSubjectById(s.subjectId);
+        if (!subj) return false; // drop orphan legacy sessions
+        const topics = [s.topic, ...(Array.isArray(s.topics) ? s.topics : [])].filter(Boolean);
+        if (topics.some(t => FR_TOPIC_NAMES.has(t))) return false;
+        if (hasFrText((s.notes || '') + ' ' + (s.topic || ''))) return false;
+        if (isPreAaDate(s.startTime || s.date)) return false;
+        return true;
+    });
+
+    // 2. Mock tests: remove ALL FR and pre-AA non-CSEB mocks
+    AppState.mockTests = (AppState.mockTests || []).filter(m => {
+        if (!m) return false;
+        if (m.course === 'CSEB') return true;
+        if (resetAllAaProgress) return false;
+        if (frSubjectIds.has(m.subjectId) || m.course === 'FR') return false;
+        if (m.syllabusArea && FR_LEGACY_CATEGORIES.has(m.syllabusArea)) return false;
+        if (m.topic && FR_TOPIC_NAMES.has(m.topic)) return false;
+        if (Array.isArray(m.topicsCovered) && m.topicsCovered.length > 0 && m.topicsCovered.every(t => FR_TOPIC_NAMES.has(t))) return false;
+        if (hasFrText(m.name)) return false;
+        if (isPreAaDate(m.date)) return false;
+        return true;
+    });
+
+    // 3. Upcoming mocks: remove ALL FR mocks
+    AppState.upcomingMocks = (AppState.upcomingMocks || []).filter(m => {
+        if (!m) return false;
+        if (m.course === 'CSEB') return true;
+        if (resetAllAaProgress) return false;
+        if (frSubjectIds.has(m.subjectId) || m.course === 'FR') return false;
+        if (m.syllabusArea && FR_LEGACY_CATEGORIES.has(m.syllabusArea)) return false;
+        if (m.topic && FR_TOPIC_NAMES.has(m.topic)) return false;
+        if (hasFrText(m.name)) return false;
+        return true;
+    });
+
+    // 4. Question practice: remove ALL FR and legacy practice logs
+    if (!Array.isArray(AppState.questionPractice)) {
+        AppState.questionPractice = [];
+    } else {
+        AppState.questionPractice = AppState.questionPractice.filter(p => {
+            if (!p) return false;
+            if (p.course === 'CSEB') return true;
+            if (resetAllAaProgress) return false;
+            if (p.course === 'FR' || p.course === 'Legacy') return false;
+            if (p.syllabusArea && FR_LEGACY_CATEGORIES.has(p.syllabusArea)) return false;
+            if (p.topic && FR_TOPIC_NAMES.has(p.topic)) return false;
+            if (isPreAaDate(p.date)) return false;
+            return true;
+        });
+    }
+
+    // 5. Question Bank & stats: remove ALL FR questions and reset stats
+    AppState.workoutQuestions = (AppState.workoutQuestions || []).filter(q => {
+        if (!q) return false;
+        if (q.course === 'CSEB') return true;
+        if (resetAllAaProgress) return false;
+        if (q.course === 'FR') return false;
+        if (q.subject && (FR_LEGACY_CATEGORIES.has(q.subject) || FR_TOPIC_NAMES.has(q.subject))) return false;
+        if (q.subtopic && FR_TOPIC_NAMES.has(q.subtopic)) return false;
+        if (hasFrText(q.subject)) return false;
+        return true;
+    });
+    if (resetAllAaProgress || !AppState.workoutQuestions.some(q => q.course !== 'CSEB')) {
+        AppState.workoutStats = { totalDone: 0, totalCorrect: 0 };
+    }
+
+    // 6. Schedule: remove ALL FR & pre-AA non-CSEB entries (keep AA timetable entries)
+    AppState.schedule = (AppState.schedule || []).filter(item => {
+        if (!item) return false;
+        if (csebSubjectIds.has(item.subjectId) || item.course === 'CSEB') return true;
+        if (item.id && item.id.startsWith('aa_sched_')) return !resetAllAaProgress ? true : false;
+        if (resetAllAaProgress) return false;
+        if (frSubjectIds.has(item.subjectId) || item.course === 'FR') return false;
+        if (hasFrText(item.title)) return false;
+        if (item.date && item.date < AA_FRESH_START_ISO) return false;
+        return true;
+    });
+
+    // 7. Attendance: keep ONLY dates (>= 2026-12-21) that have a surviving AA session
+    const aaSessionDates = new Set();
+    AppState.sessions.forEach(s => {
+        if (csebSubjectIds.has(s.subjectId) || s.course === 'CSEB') return;
+        const raw = s.startTime || s.date;
+        if (!raw) return;
+        const d = new Date(raw);
+        if (!isNaN(d.getTime())) {
+            const dk = TimeUtils.getDateKey(d);
+            if (dk >= AA_FRESH_START_ISO) aaSessionDates.add(dk);
+        }
+    });
+    const freshAttendance = {};
+    Object.entries(AppState.attendance || {}).forEach(([dk, status]) => {
+        if (aaSessionDates.has(dk)) freshAttendance[dk] = status;
+    });
+    AppState.attendance = freshAttendance;
+
+    // 8. Achievements & notifications & focus state: fresh slate only on initial purge or explicit full reset
+    const shouldResetAaRuntime = resetAllAaProgress || !AppState.aaFreshPurged;
+    if (shouldResetAaRuntime) {
+        AppState.achievements = [];
+        localStorage.removeItem('focus_timer_state');
+    }
+    AppState.notifications = (AppState.notifications || []).filter(n => {
+        if (!n) return false;
+        if (resetAllAaProgress) return false;
+        const txt = (n.title || '') + ' ' + (n.message || '');
+        if (hasFrText(txt)) return false;
+        if (n.timestamp && new Date(n.timestamp) < AA_FRESH_START_DATE) return false;
+        return true;
+    });
+    localStorage.removeItem('cseb_fr_topics_backup');
+
+    // 9. Remove FR subjects permanently and ensure clean Audit & Assurance (AA) subject exists
+    AppState.subjects = (AppState.subjects || []).filter(s => s && !isFrSubject(s));
+    invalidateSubjectCache();
+    if (!AppState.subjects.some(s => s && !isHiddenSubject(s))) {
+        AppState.subjects.push(...DEFAULT_SUBJECTS.map(d => ({ ...d, id: generateId() })));
+        invalidateSubjectCache();
+    }
+
+    // 10. Reset AA syllabus to fresh unchecked topics (all 33 topics)
+    const freshAaTopics = buildDefaultAccaTopics();
+    if (!resetAllAaProgress && AppState.accaTopics && !Object.keys(AppState.accaTopics).some(c => FR_LEGACY_CATEGORIES.has(c))) {
+        // Preserve any AA topic completions already ticked on AA topics
+        const doneMap = {};
+        Object.values(AppState.accaTopics).flat().forEach(t => {
+            if (t && t.name && !FR_TOPIC_NAMES.has(t.name) && t.completed) doneMap[t.name] = true;
+        });
+        Object.values(freshAaTopics).forEach(arr => {
+            arr.forEach(t => { if (doneMap[t.name]) t.completed = true; });
+        });
+    }
+    AppState.accaTopics = freshAaTopics;
+
+    // 11. Re-seed fresh AA class schedule
+    AppState.aaScheduleSeeded = false;
+    localStorage.removeItem(AA_SCHEDULE_SEED_KEY);
+    seedAaClassSchedule(true);
+
+    // 12. Mark purge complete & persist + immediately sync clean slate to Firestore
+    AppState.aaFreshPurged = true;
+    localStorage.setItem(AA_FRESH_PURGE_KEY, '1');
+    saveData('all');
+    if (window.firebaseAuth && window.firebaseAuth.currentUser && typeof syncDataToCloud === 'function') {
+        syncDataToCloud(window.firebaseAuth.currentUser.uid);
+    }
+}
+
+window.resetAaFreshStart = function() {
+    if (!confirm('This will permanently delete ALL FR and previous study data (sessions, attendance, mocks, practice logs, Question Bank, achievements & syllabus progress) and start fresh for ACCA Audit & Assurance (AA) with your class schedule. Continue?')) return;
+    purgeFrDataForAaFreshStart(true);
+    renderOverview();
+    renderSubjects();
+    renderAttendance();
+    renderAnalytics();
+    renderMocksHistory();
+    renderUpcomingMocksInMocks();
+    renderPracticeTotals();
+    renderPracticeHistory();
+    renderWorkoutBank();
+    setScheduleTab('timetable');
+    addNotification('Fresh AA Start Complete', 'All old data has been removed and your AA class schedule is ready.', 'success');
+};
+
 function buildDefaultAccaTopics() {
-    // Complete ACCA Financial Reporting topic list (23 topics)
+    // Complete ACCA Audit & Assurance (AA) topic list aligned with class schedule & syllabus Areas A-E
     return {
-        "Standards": [
-            { name: "IAS 2 (Inventories)",            completed: false, difficulty: "Medium" },
-            { name: "IAS 10 (Events After Reporting)",completed: false, difficulty: "Easy"   },
-            { name: "IAS 27 (Separate FS)",           completed: false, difficulty: "Hard"   },
-            { name: "IAS 41 (Agriculture)",           completed: false, difficulty: "Medium" },
-            { name: "IFRS 13 (Fair Value)",           completed: false, difficulty: "Hard"   },
-            { name: "IFRS 5 (Non-current Assets)",    completed: false, difficulty: "Medium" },
-            { name: "IFRS 18 (Presentation)",         completed: false, difficulty: "Medium" },
-            { name: "IAS 36 (Impairment)",            completed: false, difficulty: "Hard"   },
-            { name: "IAS 37 (Provisions)",            completed: false, difficulty: "Medium" },
-            { name: "IFRS 16 (Leases)",               completed: false, difficulty: "Hard"   },
-            { name: "IFRS 9 (Financial Instruments)", completed: false, difficulty: "Hard"   },
-            { name: "IFRS 9 (Hedging)",               completed: false, difficulty: "Hard"   },
-            { name: "IAS 8 (Accounting Policies)",    completed: false, difficulty: "Medium" },
-            { name: "IAS 12 (Deferred Tax)",          completed: false, difficulty: "Hard"   },
-            { name: "IFRS 15 (Revenue)",              completed: false, difficulty: "Hard"   },
-            { name: "IAS 16 (PPE)",                   completed: false, difficulty: "Medium" },
-            { name: "IAS 38 (Intangibles)",           completed: false, difficulty: "Medium" },
-            { name: "IAS 40 (Investment Property)",   completed: false, difficulty: "Medium" },
-            { name: "IAS 23 (Borrowing Costs)",       completed: false, difficulty: "Easy"   },
-            { name: "IAS 33 (EPS)",                   completed: false, difficulty: "Hard"   },
-            { name: "IAS 20 (Gov Grants)",            completed: false, difficulty: "Easy"   },
-            { name: "IAS 21 (Foreign Exchange)",      completed: false, difficulty: "Medium" }
+        "Audit Framework & Ethics": [
+            { name: "Ethics",                                       completed: false, difficulty: "Medium" },
+            { name: "Corporate Governance",                         completed: false, difficulty: "Medium" },
+            { name: "Quality Management",                           completed: false, difficulty: "Medium" },
+            { name: "ISA 200 (Assurance & Objectives)",             completed: false, difficulty: "Easy"   },
+            { name: "ISA 210 (Engagement Letters & Acceptance)",    completed: false, difficulty: "Easy"   },
+            { name: "ISA 250 (Laws & Regulations)",                 completed: false, difficulty: "Medium" },
+            { name: "ISA 610 (Internal Audit)",                     completed: false, difficulty: "Medium" }
         ],
-        "Core Topics": [
-            { name: "CONCEPTUAL FRAMEWORK",           completed: false, difficulty: "Medium" },
-            { name: "FS PREPARATION",                 completed: false, difficulty: "Hard"   },
-            { name: "CONSOLIDATION",                  completed: false, difficulty: "Hard"   },
-            { name: "CASHFLOW STATEMENT",             completed: false, difficulty: "Hard"   },
-            { name: "INTERPRETATION",                 completed: false, difficulty: "Hard"   }
+        "Planning & Risk Assessment": [
+            { name: "Audit Risk",                                   completed: false, difficulty: "Hard"   },
+            { name: "ISA 300 (Audit Planning)",                     completed: false, difficulty: "Easy"   },
+            { name: "ISA 320 (Materiality)",                        completed: false, difficulty: "Medium" },
+            { name: "ISA 240 (Fraud & Error)",                      completed: false, difficulty: "Medium" },
+            { name: "ISA 520 (Analytical Procedures)",              completed: false, difficulty: "Medium" },
+            { name: "ISA 230 (Audit Documentation)",                completed: false, difficulty: "Easy"   }
+        ],
+        "Internal Control Systems": [
+            { name: "Internal Control",                             completed: false, difficulty: "Hard"   },
+            { name: "Sales & Receivables Cycle",                    completed: false, difficulty: "Hard"   },
+            { name: "Purchases & Payables Cycle",                   completed: false, difficulty: "Hard"   },
+            { name: "Payroll Cycle",                                completed: false, difficulty: "Medium" },
+            { name: "Inventory & Cash Cycle",                       completed: false, difficulty: "Medium" },
+            { name: "ISA 265 (Control Deficiencies)",               completed: false, difficulty: "Medium" }
+        ],
+        "Audit Evidence & Testing": [
+            { name: "Substantive Procedure",                        completed: false, difficulty: "Hard"   },
+            { name: "ISA 500 & 501 (Evidence, Inventory & Litigation)", completed: false, difficulty: "Hard" },
+            { name: "ISA 505 (External Confirmations)",             completed: false, difficulty: "Medium" },
+            { name: "ISA 530 (Audit Sampling)",                     completed: false, difficulty: "Medium" },
+            { name: "ISA 540 (Accounting Estimates)",               completed: false, difficulty: "Medium" },
+            { name: "ISA 620 (Using an Expert)",                    completed: false, difficulty: "Easy"   },
+            { name: "Automated Tools & CAATs",                      completed: false, difficulty: "Medium" },
+            { name: "Not-for-Profit Organisations",                 completed: false, difficulty: "Easy"   }
+        ],
+        "Review & Reporting": [
+            { name: "Reporting",                                    completed: false, difficulty: "Hard"   },
+            { name: "ISA 560 (Subsequent Events)",                  completed: false, difficulty: "Hard"   },
+            { name: "ISA 570 (Going Concern)",                      completed: false, difficulty: "Hard"   },
+            { name: "ISA 580 (Written Representations)",            completed: false, difficulty: "Easy"   },
+            { name: "ISA 450 (Misstatements Evaluation)",           completed: false, difficulty: "Medium" },
+            { name: "ISA 701 (Key Audit Matters)",                  completed: false, difficulty: "Medium" }
         ]
     };
 }
 
 window.showWhatsNewPopup = async function() {
-    let title = 'Release Notes (' + (AppState.currentVersion || 'v1.1.00') + ')';
-    let description = "You're on <b>" + (AppState.currentVersion || 'v1.1.00') + "</b> \u2014 Focus Timer Without Limit, Timezone-Safe Streaks & UI Optimization Update!";
+    let title = 'Release Notes (' + (AppState.currentVersion || 'v1.2.04') + ')';
+    let description = "You're on <b>" + (AppState.currentVersion || 'v1.2.04') + "</b> \u2014 ACCA Audit & Assurance (AA) Edition & Final Release Polish!";
     let features = [
-        "<div style='margin-bottom:8px'><b>\u267E\uFE0F Focus Timer Without Limit (Open Study Mode)</b></div>Study without duration ceilings! The new open-ended count-up timer in Focus Mode lets you study for any number of hours, formatted dynamically in HH:MM:SS with real-time accumulated hours tracking.",
-        "<div style='margin-bottom:8px'><b>\uD83C\uDFC1 1-Click Finish & Record Action</b></div>Added a prominent 'Finish & Record' button that immediately pauses your open timer session and pre-fills your exact hours and minutes into your permanent study logs.",
-        "<div style='margin-bottom:8px'><b>\uD83D\uDEE1\uFE0F Anti-Loss Timer Protection</b></div>Stopping or resetting an open study session now preserves your accumulated study time and automatically prompts you to log it, preventing any accidental loss of study hours.",
-        "<div style='margin-bottom:8px'><b>\uD83D\uDD25 Timezone-Safe Streak Tracking (IST / UTC+)</b></div>Study streaks and attendance streaks now calculate using local calendar dates rather than UTC midnight, completely eliminating off-by-one streak breaks for users in UTC+ time zones.",
-        "<div style='margin-bottom:8px'><b>\u26A1 Mobile & UI Optimization</b></div>Enhanced touch manipulation across mobile screens, restored smooth scrolling on heatmaps and tables, integrated safe-area insets for notched phones, and improved light theme text contrast.",
-        "<div style='margin-bottom:8px'><b>\uD83E\uDD16 Standard & Topic AI Guidance in Analytics</b></div>Integrated syllabus-standard and topic-wise AI study guidance exclusively in the Analytics view, accompanied by course hub isolation and clean chart destruction lifecycles."
+        "<div style='margin-bottom:8px'><b>\uD83D\uDCDA ACCA Audit &amp; Assurance (AA) Syllabus</b></div>Fresh 5-area AA syllabus (33 topics across Framework &amp; Ethics, Planning &amp; Risk Assessment, Internal Control, Audit Evidence, and Review &amp; Reporting) starting at 0% with final exam countdown for 1 Mar 2027.",
+        "<div style='margin-bottom:8px'><b>\uD83D\uDCC5 Preloaded AA Class Schedule &amp; Timetable Tab</b></div>All 27 live classes (94.5 hrs), 6 weekly exams, and all 5 catchup day blocks (21 Dec 2026 \u2013 10 Feb 2027, switching to 9:30 AM \u2013 1:00 PM on 29 Jan) are preloaded into Planner, Today's Schedule, and Attendance.",
+        "<div style='margin-bottom:8px'><b>\uD83E\uDD16 AA-Tuned AI Recommendations</b></div>Analytics AI guidance targets Audit &amp; Assurance topics and ISA standards with accurate ISA code matching and Section A &amp; B exam tips.",
+        "<div style='margin-bottom:8px'><b>\u26A1 Reliability &amp; Performance Polish</b></div>Hardened cloud sync &amp; offline updates, restored Focus Mode reload persistence, theme-aware reused charts, XSS hardening, PDF streak fixes, mobile table/nav polish, and faster DOM updates."
     ];
 
     try {
@@ -615,7 +1087,9 @@ function saveData(key) {
     if (key === 'system' || key === 'all') Storage.set(STORAGE_KEYS.SYSTEM_STATE, {
         currentVersion: AppState.currentVersion,
         availableUpdate: AppState.availableUpdate,
-        dataVersion: AppState.dataVersion
+        dataVersion: AppState.dataVersion,
+        aaFreshPurged: !!AppState.aaFreshPurged,
+        aaScheduleSeeded: !!AppState.aaScheduleSeeded
     });
 
     if (key === 'sessions' || key === 'mocks' || key === 'all') {
@@ -639,7 +1113,7 @@ function checkAchievements() {
     };
 
     // 1. The 100-Hour Club
-    let totalMinutes = AppState.sessions.reduce((acc, s) => {
+    let totalMinutes = AppState.sessions.filter(s => !isHiddenSession(s)).reduce((acc, s) => {
         if(s.durationMinutes !== undefined) return acc + s.durationMinutes;
         if(s.duration) return acc + Math.floor(s.duration / 60);
         return acc;
@@ -656,7 +1130,7 @@ function checkAchievements() {
 
     // 3. Mock Master (Single Subject)
     const mocksBySubj = {};
-    AppState.mockTests.forEach(m => {
+    AppState.mockTests.filter(m => !isHiddenMock(m)).forEach(m => {
         if (!m.subjectId) return;
         if (!mocksBySubj[m.subjectId]) mocksBySubj[m.subjectId] = [];
         mocksBySubj[m.subjectId].push(m);
@@ -668,7 +1142,7 @@ function checkAchievements() {
             const last3 = mocks.slice(-3);
             const allAbove85 = last3.every(m => m.maxScore > 0 && (m.score / m.maxScore) >= 0.85);
             if (allAbove85) {
-                const subj = AppState.subjects.find(s => s.id === subjId);
+                const subj = getSubjectById(subjId);
                 const subjName = subj ? subj.name : 'a subject';
                 unlock(`mock_master_${subjId}`, 'Mock Master', `Scored 85%+ on 3 consecutive mocks in ${subjName}.`, '🎓');
             }
@@ -693,11 +1167,11 @@ function updateAchievementsBanners() {
             const dateStr = showDate ? `<div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 5px;">Unlocked: ${new Date(a.dateUnlocked).toLocaleDateString()}</div>` : '';
             html += `
                 <div style="background: linear-gradient(135deg, rgba(255,215,0,0.1) 0%, rgba(255,215,0,0.05) 100%); border: 1px solid var(--neon-gold); border-radius: 12px; padding: 15px; display:flex; align-items:center; gap:15px; box-shadow: 0 0 15px rgba(255,215,0,0.1); text-align: left;">
-                    <div style="font-size: 2.5rem; filter: drop-shadow(0 0 5px rgba(255,215,0,0.5));">${a.icon}</div>
+                    <div style="font-size: 2.5rem; filter: drop-shadow(0 0 5px rgba(255,215,0,0.5));">${escapeHtml(a.icon)}</div>
                     <div style="flex: 1;">
                         <div style="color: var(--neon-gold); font-weight: 700; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 3px;">Achievement Unlocked</div>
-                        <div style="font-size: 1.1rem; font-weight: 600; color: var(--text-main); margin-bottom: 2px;">${a.title}</div>
-                        <div style="font-size: 0.85rem; color: var(--text-muted);">${a.desc}</div>
+                        <div style="font-size: 1.1rem; font-weight: 600; color: var(--text-main); margin-bottom: 2px;">${escapeHtml(a.title)}</div>
+                        <div style="font-size: 0.85rem; color: var(--text-muted);">${escapeHtml(a.desc)}</div>
                         ${dateStr}
                     </div>
                 </div>
@@ -782,13 +1256,15 @@ function initNavigation() {
                 loadChartJS()
                     .catch(err => console.warn('Chart.js failed to load — showing analytics without charts:', err))
                     .finally(() => {
-                        try {
-                            debouncedRenderAnalytics();
-                        } catch (e) {
-                            console.error('renderAnalytics error:', e);
-                        } finally {
-                            hideOverlay();
-                        }
+                        requestAnimationFrame(() => {
+                            try {
+                                renderAnalytics();
+                            } catch (e) {
+                                console.error('renderAnalytics error:', e);
+                            } finally {
+                                hideOverlay();
+                            }
+                        });
                     });
             }
             if (targetId === 'view-attendance') debouncedRenderAttendance();
@@ -819,7 +1295,7 @@ function initNavigation() {
                                 const container = document.querySelector('.session-setup');
                                 if (container) container.insertBefore(display, container.firstChild);
                             }
-                            const subj = AppState.subjects.find(s => s.id === ctx.subjectId);
+                            const subj = getSubjectById(ctx.subjectId);
                             display.textContent = subj ? `Focusing on: ${subj.name}` : '';
                             display.style.display = 'block';
                         }
@@ -854,16 +1330,17 @@ function initSubjects() {
 
     document.getElementById('saveSubjectBtn').addEventListener('click', () => {
         const id = document.getElementById('subjectIdInput').value;
-        const name = document.getElementById('subjectNameInput').value;
+        const name = (document.getElementById('subjectNameInput').value || '').trim();
         const course = document.getElementById('subjectCourseInput').value;
         const color = document.getElementById('subjectColorInput').value;
         const priority = document.getElementById('subjectPriorityInput').value;
-        const target = parseFloat(document.getElementById('subjectTargetInput').value);
+        const rawTarget = parseFloat(document.getElementById('subjectTargetInput').value);
+        const target = (isNaN(rawTarget) || !isFinite(rawTarget) || rawTarget < 0) ? 0 : rawTarget;
 
         if (!name) return alert("Subject name required!");
 
         if (id) {
-            const s = AppState.subjects.find(s => s.id === id);
+            const s = getSubjectById(id);
             if (s) {
                 s.name = name;
                 s.course = course;
@@ -915,7 +1392,7 @@ function renderSubjects() {
     if (!appCache.analytics) rebuildAnalyticsCache();
     const subjectTotals = appCache.analytics.data.subjTotals || {};
 
-    const filteredSubjects = AppState.subjects.filter(s => s && !isCsebSubject(s));
+    const filteredSubjects = AppState.subjects.filter(s => s && !isHiddenSubject(s));
 
     filteredSubjects.forEach(subj => {
         const totalHours = ((subjectTotals[subj.id] || 0) / 3600);
@@ -991,7 +1468,7 @@ function renderSubjects() {
 }
 
 window.openSyllabusModal = (subjId) => {
-    const subj = AppState.subjects.find(s => s.id === subjId);
+    const subj = getSubjectById(subjId);
     if (!subj) return;
     
     let syllabusTopics = null;
@@ -1030,9 +1507,9 @@ window.openSyllabusModal = (subjId) => {
     document.getElementById('syllabusModalPctText').textContent = pct + '%';
     document.getElementById('syllabusModalProgress').style.width = pct + '%';
     
-    syllabusTopics.forEach((topic, idx) => {
+    const appendTopicRow = (topic, keyIdx) => {
         const safeId = subj.id.replace(/[^a-zA-Z0-9]/g, '_');
-        const cbId = `modal_cb_${safeId}_${idx}`;
+        const cbId = `modal_cb_${safeId}_${keyIdx}`;
         
         const label = document.createElement('label');
         label.style.display = 'flex';
@@ -1088,13 +1565,27 @@ window.openSyllabusModal = (subjId) => {
         label.appendChild(cb);
         label.appendChild(span);
         list.appendChild(label);
-    });
+    };
+
+    if (syllabusType === 'accaTopics' && AppState.accaTopics) {
+        let rowIdx = 0;
+        Object.entries(AppState.accaTopics).forEach(([areaName, areaTopics]) => {
+            if (!Array.isArray(areaTopics) || areaTopics.length === 0) return;
+            const header = document.createElement('div');
+            header.style.cssText = 'font-size:0.78rem; font-weight:700; text-transform:uppercase; letter-spacing:0.6px; color:var(--neon-blue); margin-top:12px; padding:6px 10px; background:rgba(10,132,255,0.1); border-radius:8px; border-left:3px solid var(--neon-blue);';
+            header.textContent = areaName;
+            list.appendChild(header);
+            areaTopics.forEach(topic => appendTopicRow(topic, rowIdx++));
+        });
+    } else {
+        syllabusTopics.forEach((topic, idx) => appendTopicRow(topic, idx));
+    }
     
     document.getElementById('syllabusModal').classList.add('active');
 };
 
 window.editSubject = (id) => {
-    const subj = AppState.subjects.find(s => s.id === id);
+    const subj = getSubjectById(id);
     if (!subj) return;
     document.getElementById('subjectModalTitle').textContent = 'Edit Subject';
     document.getElementById('subjectIdInput').value = subj.id;
@@ -1124,6 +1615,7 @@ function calculateStreaks() {
     // Group sessions by day
     const activeDays = new Set();
     AppState.sessions.forEach(s => {
+        if (isHiddenSession(s)) return;
         const raw = s.startTime || s.date;
         if (!raw) return;
         const d = new Date(raw);
@@ -1238,7 +1730,7 @@ function renderOverview() {
     const tbody = document.getElementById('recentLogsTableBody');
     if (tbody) {
         tbody.innerHTML = '';
-        const recent = [...AppState.sessions].sort((a,b) => new Date(b.startTime) - new Date(a.startTime)).slice(0, 5);
+        const recent = [...AppState.sessions].filter(s => !isHiddenSession(s)).sort((a,b) => new Date(b.startTime) - new Date(a.startTime)).slice(0, 5);
         
         const todayStr = TimeUtils.getDateKey(new Date());
         const now = new Date();
@@ -1252,11 +1744,13 @@ function renderOverview() {
             
             // 2. Regular Recent Sessions
             recent.forEach(log => {
-                const subj = AppState.subjects.find(s => s.id === log.subjectId);
+                const subj = getSubjectById(log.subjectId);
                 const subjName = escapeHtml(subj ? subj.name : 'Uncategorized');
                 const color = subj ? subj.color : '#aaa';
-                const timeStr = new Date(log.startTime).toLocaleString('en-US', {month:'short', day:'numeric', hour:'numeric', minute:'2-digit', hour12:true});
-                const durStr = TimeUtils.formatHours(log.duration || (log.durationMinutes ? log.durationMinutes * 60 : ((new Date(log.endTime)-new Date(log.startTime))/1000)));
+                const startObj = parseLocalDate(log.startTime || log.date);
+                const timeStr = startObj ? startObj.toLocaleString('en-US', {month:'short', day:'numeric', hour:'numeric', minute:'2-digit', hour12:true}) : '-';
+                const rawDur = log.duration || (log.durationMinutes ? log.durationMinutes * 60 : ((new Date(log.endTime) - new Date(log.startTime)) / 1000));
+                const durStr = TimeUtils.formatHours(isFinite(rawDur) && rawDur > 0 ? rawDur : 0);
                 const noteOrTopic = escapeHtml([log.topic, log.notes].filter(Boolean).join(' - ') || '-');
                 const focusBadge = log.isFocusMode ? `<span style="background:var(--neon-gold); color:#000; padding:2px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; margin-left:6px;">✨ FOCUS</span>` : '';
                 
@@ -1412,11 +1906,13 @@ function renderAttendance() {
     const monthKey = `${year}-${String(month+1).padStart(2,'0')}`;
     let monthStudySecs = 0;
     AppState.sessions.forEach(s => {
+        if (isHiddenSession(s)) return;
         const rawDate = s.startTime || s.date;
         if (!rawDate) return;
         const dk = TimeUtils.getDateKey(new Date(rawDate));
         if (dk.startsWith(monthKey)) {
-            monthStudySecs += s.duration || (s.endTime && s.startTime ? (new Date(s.endTime) - new Date(s.startTime)) / 1000 : 0);
+            const _dur = s.duration || (s.durationMinutes ? s.durationMinutes * 60 : (s.endTime && s.startTime ? (new Date(s.endTime) - new Date(s.startTime)) / 1000 : 0));
+            monthStudySecs += (isFinite(_dur) && _dur > 0) ? _dur : 0;
         }
     });
     const studyHoursEl = document.getElementById('attendanceStudyHoursVal');
@@ -1473,10 +1969,11 @@ function renderExams() {
 
 
     // Render upcoming scheduled mock exams from AppState
-    const sortedUpcoming = [...(AppState.upcomingMocks || [])].sort((a, b) => new Date(a.date) - new Date(b.date));
+    const sortedUpcoming = [...(AppState.upcomingMocks || [])].filter(m => !isHiddenMock(m)).sort((a, b) => new Date(a.date) - new Date(b.date));
     sortedUpcoming.forEach(mock => {
         if (!mock.date) return;
-        const examDate = new Date(mock.date);
+        const examDate = parseLocalDate(mock.date);
+        if (!examDate) return;
         examDate.setHours(0,0,0,0);
         const diffTime = examDate.getTime() - today.getTime();
         const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
@@ -1529,6 +2026,7 @@ function renderDayReport(dateKey) {
     btn.onclick = () => openLogSessionModal(dateKey);
 
     const daySessions = AppState.sessions.filter(s => {
+        if (isHiddenSession(s)) return false;
         const rawDate = s.startTime || s.date;
         if (!rawDate) return false;
         return TimeUtils.getDateKey(new Date(rawDate)) === dateKey;
@@ -1554,7 +2052,7 @@ function renderDayReport(dateKey) {
     const todayKey = TimeUtils.getDateKey(now);
     const nowTimeStr = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
     
-    const pendingSchedule = (AppState.schedule || []).filter(s => s.date === dateKey && s.status === 'pending');
+    const pendingSchedule = (AppState.schedule || []).filter(s => s.date === dateKey && s.status === 'pending' && !isHiddenScheduleItem(s));
     let pendingHtml = '';
     
     const formatTimeStr = (t) => {
@@ -1574,10 +2072,10 @@ function renderDayReport(dateKey) {
         const typeLabelColor = isExamRegItem ? 'var(--neon-green)' : 'var(--neon-blue)';
         const borderColor = isExamRegItem ? 'var(--neon-green)' : 'var(--neon-blue)';
         const bgColor = isExamRegItem ? 'rgba(48,209,88,0.05)' : 'rgba(10,132,255,0.05)';
-        const timeStr = isExamRegItem ? (item.course || '') : `${formatTimeStr(item.startTime)} - ${formatTimeStr(item.endTime)}`;
+        const timeStr = isExamRegItem ? (item.course || '') : (item.isCatchup ? 'Catchup Day' : `${formatTimeStr(item.startTime)} - ${formatTimeStr(item.endTime)}`);
         const noteOrTopic = isExamRegItem
-            ? [item.notifNo ? `Notif: ${item.notifNo}` : '', item.regNo ? `Reg: ${item.regNo}` : ''].filter(Boolean).join(' | ') || escapeHtml(item.notes || '')
-            : escapeHtml([item.topic, item.title].filter(Boolean).join(' - ') || '-');
+            ? [item.notifNo ? `Notif: ${escapeHtml(item.notifNo)}` : '', item.regNo ? `Reg: ${escapeHtml(item.regNo)}` : ''].filter(Boolean).join(' | ') || escapeHtml(item.notes || '')
+            : escapeHtml(((item.title && item.topic && item.title.toLowerCase().includes(item.topic.toLowerCase())) ? item.title : [item.topic, item.title].filter(Boolean).join(' - ')) || '-');
         const isTodayItem = dateKey === todayKey;
         
         pendingHtml += `
@@ -1672,9 +2170,11 @@ function renderDayReport(dateKey) {
     // Build HTML with placeholders, then fill in user-supplied text safely via textContent
     let html = sessionDataForRender.map((d, i) => {
         const typeHtml = d.type && typeLabels[d.type] ? `<span style="background:rgba(255,255,255,0.1); color:var(--text-main); padding:2px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; border:1px solid var(--glass-border);">${typeLabels[d.type]}</span>` : '';
-        const qpHtml = (d.qpSources && d.qpSources.length > 0) ? d.qpSources.map(qp => `<span style="background:rgba(10,132,255,0.15); color:var(--neon-blue); padding:2px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; border:1px solid rgba(10,132,255,0.3);">${qp}</span>`).join('') : '';
-        const platformHtml = d.classPlatform ? `<span style="background:rgba(255,149,0,0.15); color:var(--neon-gold); padding:2px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; border:1px solid rgba(255,149,0,0.3);">${d.classPlatform}</span>` : '';
-        const classLinkHtml = d.classLink ? `<a href="${d.classLink}" target="_blank" rel="noopener noreferrer" style="background:transparent; border:none; color:var(--neon-gold); cursor:pointer; font-size:1.1rem; padding:0; line-height:1; text-decoration:none;" title="Open Class Link">▶️</a>` : '';
+        const qpHtml = (d.qpSources && d.qpSources.length > 0) ? d.qpSources.map(qp => `<span style="background:rgba(10,132,255,0.15); color:var(--neon-blue); padding:2px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; border:1px solid rgba(10,132,255,0.3);">${escapeHtml(qp)}</span>`).join('') : '';
+        const platformHtml = d.classPlatform ? `<span style="background:rgba(255,149,0,0.15); color:var(--neon-gold); padding:2px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; border:1px solid rgba(255,149,0,0.3);">${escapeHtml(d.classPlatform)}</span>` : '';
+        const safeClassLink = safeUrl(d.classLink);
+        const classLinkHtml = safeClassLink ? `<a href="${safeClassLink}" target="_blank" rel="noopener noreferrer" style="background:transparent; border:none; color:var(--neon-gold); cursor:pointer; font-size:1.1rem; padding:0; line-height:1; text-decoration:none;" title="Open Class Link">▶️</a>` : '';
+        const safeWorkLink = safeUrl(d.workLink);
         return `
         <div class="report-session-item" style="border-left: 4px solid ${d.color}">
             <div class="report-session-header" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;">
@@ -1690,7 +2190,7 @@ function renderDayReport(dateKey) {
                         <span style="color: var(--neon-blue); font-weight: 600;">${d.timeStr}</span>
                         ${d.timeRangeStr ? `<span style="font-size: 0.75rem; color: var(--text-muted);">${d.timeRangeStr}</span>` : ''}
                     </div>
-                    ${d.workLink ? `<a href="${d.workLink}" target="_blank" rel="noopener noreferrer" style="background:transparent; border:none; color:var(--neon-gold); cursor:pointer; font-size:1.1rem; padding:0; line-height:1; text-decoration:none;" title="Open Work Link">🔗</a>` : ''}
+                    ${safeWorkLink ? `<a href="${safeWorkLink}" target="_blank" rel="noopener noreferrer" style="background:transparent; border:none; color:var(--neon-gold); cursor:pointer; font-size:1.1rem; padding:0; line-height:1; text-decoration:none;" title="Open Work Link">🔗</a>` : ''}
                     ${classLinkHtml}
                     <button onclick="editAttendance('${d.id}')" style="background:transparent; border:none; color:var(--neon-blue); cursor:pointer; font-size:1.1rem; padding:0; line-height:1;" title="Edit Session">✎</button>
                     <button onclick="deleteSession('${d.id}')" style="background:transparent; border:none; color:var(--neon-red); cursor:pointer; font-size:1.1rem; padding:0; line-height:1;" title="Delete Session">×</button>
@@ -1772,6 +2272,7 @@ window.deleteSession = function(sessionId) {
         const rawDate = session.startTime || session.date;
         const dateKey = rawDate ? TimeUtils.getDateKey(new Date(rawDate)) : null;
         const remainingSessions = dateKey ? AppState.sessions.filter(s => {
+            if (isHiddenSession(s)) return false;
             const rd = s.startTime || s.date;
             return rd && TimeUtils.getDateKey(new Date(rd)) === dateKey;
         }) : [];
@@ -1831,7 +2332,7 @@ function renderMockAnalyticsTable() {
     if (!tbody) return;
     tbody.innerHTML = '';
     
-    const filteredMocks = (AppState.mockTests || []).filter(m => m.course === currentMockAnalyticsTab);
+    const filteredMocks = (AppState.mockTests || []).filter(m => !isHiddenMock(m) && m.course === currentMockAnalyticsTab);
     const sorted = [...filteredMocks].sort((a,b) => new Date(b.date) - new Date(a.date));
     
     if (sorted.length === 0) {
@@ -1839,15 +2340,16 @@ function renderMockAnalyticsTable() {
         return;
     }
     
+    const frag = document.createDocumentFragment();
     sorted.forEach(m => {
         const pct = Math.round((m.score / (m.maxScore || 1)) * 100);
         let color = 'var(--neon-green)';
         if (pct < 50) color = 'var(--neon-red)';
         else if (pct < 75) color = 'var(--neon-gold)';
         
-        const d = new Date(m.date);
-        const dateStr = !isNaN(d.getTime()) ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : (m.date || '-');
-        const timeStr = !isNaN(d.getTime()) ? d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';
+        const d = parseLocalDate(m.date);
+        const dateStr = d ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : escapeHtml(m.date || '-');
+        const timeStr = d ? d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';
         
         const row = document.createElement('tr');
         row.innerHTML = `
@@ -1856,57 +2358,96 @@ function renderMockAnalyticsTable() {
                 <div style="font-size:0.8rem; color:var(--text-muted);">${timeStr}</div>
             </td>
             <td>
-                <div style="font-weight:bold; color:var(--text-main);">${m.syllabusArea || 'N/A'}</div>
-                <div style="font-size:0.8rem; color:var(--text-muted);">${m.topic || 'General Practice'}</div>
+                <div style="font-weight:bold; color:var(--text-main);">${escapeHtml(m.syllabusArea || 'N/A')}</div>
+                <div style="font-size:0.8rem; color:var(--text-muted);">${escapeHtml(m.topic || 'General Practice')}</div>
             </td>
             <td>
                 <div style="font-weight:bold; color:${color}; font-size:1.1rem;">${pct}%</div>
-                <div style="font-size:0.8rem; color:var(--text-muted);">${m.score} / ${m.maxScore}</div>
+                <div style="font-size:0.8rem; color:var(--text-muted);">${escapeHtml(String(m.score ?? 0))} / ${escapeHtml(String(m.maxScore ?? 100))}</div>
             </td>
-            <td style="color:var(--text-muted); font-size: 0.9rem;">${m.notes || '-'}</td>
+            <td style="color:var(--text-muted); font-size: 0.9rem;">${escapeHtml(m.notes || '-')}</td>
         `;
-        tbody.appendChild(row);
+        frag.appendChild(row);
     });
+    tbody.appendChild(frag);
+}
+
+function getChartThemeColors() {
+    const isLight = document.body.classList.contains('light-theme');
+    return {
+        text: cssVar('--text-muted', isLight ? '#6E6E73' : 'rgba(255, 255, 255, 0.65)'),
+        legend: cssVar('--text-main', isLight ? '#1D1D1F' : '#FFFFFF'),
+        grid: cssVar('--glass-border', isLight ? 'rgba(0, 0, 0, 0.08)' : 'rgba(255, 255, 255, 0.08)')
+    };
+}
+
+function applyChartTheme() {
+    if (typeof Chart === 'undefined') return;
+    const t = getChartThemeColors();
+    Chart.defaults.color = t.text;
+    [dailyStudyLineChartInst, monthlyStudyBarChartInst, monthlyAttendanceBarChartInst, mockExamsLineChartInst, liveClassTrendChartInst].forEach(inst => {
+        if (inst && inst.ctx) {
+            if (inst.options?.scales?.y?.grid) inst.options.scales.y.grid.color = t.grid;
+            if (inst.options?.scales?.y?.ticks) inst.options.scales.y.ticks.color = t.text;
+            if (inst.options?.scales?.x?.ticks) inst.options.scales.x.ticks.color = t.text;
+            inst.update('none');
+        }
+    });
+    if (subjectPieChartInst && subjectPieChartInst.ctx) {
+        if (subjectPieChartInst.options?.plugins?.legend?.labels) {
+            subjectPieChartInst.options.plugins.legend.labels.color = t.legend;
+        }
+        subjectPieChartInst.update('none');
+    }
 }
 
 function renderMockExamsChart() {
     const mockCtx = document.getElementById('mockExamsLineChart');
-    if (mockCtx) {
-        if (mockExamsLineChartInst) mockExamsLineChartInst.destroy();
-        
-        const filteredMocks = (AppState.mockTests || []).filter(m => m.course === currentMockAnalyticsTab);
-        const sortedMocks = [...filteredMocks].sort((a,b) => new Date(a.date) - new Date(b.date)).slice(-10);
-        
-        const labels = sortedMocks.map(m => { const d = new Date(m.date); return !isNaN(d.getTime()) ? d.toLocaleDateString(undefined, {month:'short', day:'numeric'}) : '-'; });
-        const data = sortedMocks.map(m => Math.max(0, Math.min(100, Math.round((m.score / (m.maxScore || 1)) * 100))));
-        
-        mockExamsLineChartInst = new Chart(mockCtx, {
-            type: 'line',
-            data: {
-                labels: labels.length > 0 ? labels : ['No Data'],
-                datasets: [{
-                    label: 'Mock Score (%)',
-                    data: data.length > 0 ? data : [0],
-                    borderColor: '#FFD60A',
-                    backgroundColor: 'rgba(255, 214, 10, 0.1)',
-                    borderWidth: 3,
-                    tension: 0.3,
-                    fill: true,
-                    pointBackgroundColor: '#FFD60A',
-                    pointRadius: 4
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: { legend: { display: false } },
-                scales: {
-                    y: { beginAtZero: true, max: 100, grid: { color: 'var(--glass-border)' }, ticks: { callback: v => v+'%' } },
-                    x: { grid: { display: false } }
-                }
-            }
-        });
+    if (!mockCtx || typeof Chart === 'undefined') return;
+    const t = getChartThemeColors();
+    Chart.defaults.color = t.text;
+    const filteredMocks = (AppState.mockTests || []).filter(m => !isHiddenMock(m) && m.course === currentMockAnalyticsTab);
+    const sortedMocks = [...filteredMocks].sort((a,b) => new Date(a.date) - new Date(b.date)).slice(-10);
+    const rawLabels = sortedMocks.map(m => { const d = parseLocalDate(m.date); return d ? d.toLocaleDateString(undefined, {month:'short', day:'numeric'}) : '-'; });
+    const rawData = sortedMocks.map(m => Math.max(0, Math.min(100, Math.round((m.score / (m.maxScore || 1)) * 100))));
+    const labels = rawLabels.length > 0 ? rawLabels : ['No Data'];
+    const data = rawData.length > 0 ? rawData : [0];
+    if (mockExamsLineChartInst && mockExamsLineChartInst.ctx) {
+        mockExamsLineChartInst.data.labels = labels;
+        mockExamsLineChartInst.data.datasets[0].data = data;
+        if (mockExamsLineChartInst.options?.scales?.y?.grid) mockExamsLineChartInst.options.scales.y.grid.color = t.grid;
+        if (mockExamsLineChartInst.options?.scales?.y?.ticks) mockExamsLineChartInst.options.scales.y.ticks.color = t.text;
+        if (mockExamsLineChartInst.options?.scales?.x?.ticks) mockExamsLineChartInst.options.scales.x.ticks.color = t.text;
+        mockExamsLineChartInst.update('none');
+        return;
     }
+    if (mockExamsLineChartInst) mockExamsLineChartInst.destroy();
+    mockExamsLineChartInst = new Chart(mockCtx, {
+        type: 'line',
+        data: {
+            labels: labels,
+            datasets: [{
+                label: 'Mock Score (%)',
+                data: data,
+                borderColor: '#FFD60A',
+                backgroundColor: 'rgba(255, 214, 10, 0.1)',
+                borderWidth: 3,
+                tension: 0.3,
+                fill: true,
+                pointBackgroundColor: '#FFD60A',
+                pointRadius: 4
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+                y: { beginAtZero: true, max: 100, grid: { color: t.grid }, ticks: { color: t.text, callback: v => v+'%' } },
+                x: { grid: { display: false }, ticks: { color: t.text } }
+            }
+        }
+    });
 }
 
 function renderAnalytics() {
@@ -1932,10 +2473,12 @@ function renderAnalytics() {
         if (dailyData[k] === undefined) dailyData[k] = 0;
     }
     
-    // Pre-populate last 6 months for bar chart
+    // Pre-populate last 6 months for bar chart (anchor to day 1 to avoid 29-31 rollover skipping Feb)
     const last6Months = [];
-    for(let i=5; i>=0; i--) {
-        const d = new Date(); d.setMonth(d.getMonth()-i);
+    for (let i = 5; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(1);
+        d.setMonth(d.getMonth() - i);
         const k = TimeUtils.getMonthKey(d);
         last6Months.push(k);
         if (monthlyData[k] === undefined) monthlyData[k] = 0;
@@ -1988,8 +2531,9 @@ function renderAnalytics() {
     // Subject Ranking Table
     const subjArr = Object.entries(subjTotals).map(([sid, dur]) => ({ id: sid, dur })).sort((a,b) => b.dur - a.dur);
     const tbody = document.getElementById('subjectRankingTableBody');
-    if(tbody) {
+    if (tbody) {
         tbody.innerHTML = '';
+        const frag = document.createDocumentFragment();
         subjArr.forEach((item, index) => {
             let rank = index + 1;
             if (rank === 1) rank = '🏆';
@@ -1998,9 +2542,10 @@ function renderAnalytics() {
             const tr = document.createElement('tr');
             tr.style.borderBottom = '1px solid var(--glass-border)';
             const pct = totalSecs > 0 ? Math.round((item.dur/totalSecs)*100) : 0;
-            tr.innerHTML = `<td style="padding: 12px 10px;">${rank} ${getSubjName(item.id)}</td><td style="padding: 12px 10px;">${(item.dur/3600).toFixed(1)}h</td><td style="padding: 12px 10px;">${pct}%</td>`;
-            tbody.appendChild(tr);
+            tr.innerHTML = `<td style="padding: 12px 10px;">${rank} ${escapeHtml(getSubjName(item.id))}</td><td style="padding: 12px 10px;">${(item.dur/3600).toFixed(1)}h</td><td style="padding: 12px 10px;">${pct}%</td>`;
+            frag.appendChild(tr);
         });
+        tbody.appendChild(frag);
     }
 
     // Goal Analytics
@@ -2018,7 +2563,7 @@ function renderAnalytics() {
         e('anaMonthlyGoalFill').style.width = `${mpct}%`;
         
         e('anaGoalMetTxt').textContent = `${streaks.totalActive} Active Days`;
-        e('anaGoalMetPct').textContent = AppState.sessions.length > 0 ? 'Consistent' : 'Need Data';
+        e('anaGoalMetPct').textContent = AppState.sessions.some(s => !isHiddenSession(s)) ? 'Consistent' : 'Need Data';
         
         // 30-Day Study Forecast
         const currentMonthDaysPassed = now.getDate();
@@ -2081,8 +2626,8 @@ function renderAnalytics() {
 
         if (Array.isArray(AppState.questionPractice)) {
             AppState.questionPractice.forEach(p => {
-                if(p.syllabusArea && p.syllabusArea !== 'General' && p.course !== 'CSEB') {
-                    initAreaObj(p.syllabusArea, p.course);
+                if(!isHiddenPractice(p) && p.syllabusArea && p.syllabusArea !== 'General') {
+                    initAreaObj(p.syllabusArea, p.course || 'ACCA');
                     performanceData[p.syllabusArea].practiceAtt += p.attempted || 0;
                     performanceData[p.syllabusArea].practiceCor += p.correct || 0;
                 }
@@ -2090,8 +2635,8 @@ function renderAnalytics() {
         }
 
         (AppState.mockTests || []).forEach(m => {
-            if(m.syllabusArea && m.syllabusArea !== 'General' && m.course !== 'CSEB') {
-                initAreaObj(m.syllabusArea, m.course);
+            if(!isHiddenMock(m) && m.syllabusArea && m.syllabusArea !== 'General') {
+                initAreaObj(m.syllabusArea, m.course || 'ACCA');
                 performanceData[m.syllabusArea].mockScores.push(m.score);
                 performanceData[m.syllabusArea].mockMaxScores.push(m.maxScore);
             }
@@ -2140,12 +2685,12 @@ function renderAnalytics() {
                 matrixRows.sort((a,b) => b.compositeScore - a.compositeScore).forEach(r => {
                     matrixHtml += `
                         <tr style="border-bottom: 1px solid var(--glass-border);">
-                            <td style="padding: 10px 5px; font-size: 0.9rem;">${r.area}</td>
-                            <td style="padding: 10px 5px; color: var(--text-muted); font-size: 0.85rem;">${r.course}</td>
+                            <td style="padding: 10px 5px; font-size: 0.9rem;">${escapeHtml(r.area)}</td>
+                            <td style="padding: 10px 5px; color: var(--text-muted); font-size: 0.85rem;">${escapeHtml(r.course)}</td>
                             <td style="padding: 10px 5px; font-size: 0.9rem;">${r.practiceAtt > 0 ? Math.round(r.accPct)+'%' : '-'}</td>
                             <td style="padding: 10px 5px; font-size: 0.9rem;">${r.mockScores.length > 0 ? Math.round(r.mockPct)+'%' : '-'}</td>
                             <td style="padding: 10px 5px; font-size: 0.9rem;">${r.practiceAtt}</td>
-                            <td style="padding: 10px 5px; text-align:right; font-weight: 500; font-size: 0.9rem; color: ${r.color};">${r.statusText}</td>
+                            <td style="padding: 10px 5px; text-align:right; font-weight: 500; font-size: 0.9rem; color: ${r.color};">${escapeHtml(r.statusText)}</td>
                         </tr>
                     `;
                 });
@@ -2167,15 +2712,15 @@ function renderAnalytics() {
             } else {
                 let weakestHtml = '';
                 weakestAreas.forEach(w => {
-                    const subjObj = AppState.subjects.find(s => s.name === w.area);
+                    const subjObj = AppState.subjects.find(s => s.name === w.area) || (w.course === 'ACCA' ? getAaSubject() : null);
                     const subjId = subjObj ? subjObj.id : '';
                     const scoreText = w.statusText === 'Need Data' ? 'Untested (Needs Data)' : `Avg Score: ${Math.round(w.compositeScore)}%`;
                     weakestHtml += `
                         <div style="background: var(--glass-hover); padding: 15px; border-radius: 8px; flex: 1; min-width: 150px; border-left: 4px solid ${w.color};">
-                            <div style="font-weight: bold; margin-bottom: 5px;">${w.area}</div>
-                            <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <div style="font-weight: bold; margin-bottom: 5px;">${escapeHtml(w.area)}</div>
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                                 <div style="font-size: 0.85rem; color: var(--text-muted);">${scoreText}</div>
-                                ${subjId ? `<button onclick="navigateTo('view-focus', {subjectId: '${subjId}'})" style="background:var(--neon-gold); color:#000; border:none; padding:4px 8px; border-radius:4px; font-size:0.75rem; font-weight:bold; cursor:pointer;">Practice Now</button>` : ''}
+                                ${subjId ? `<button onclick="navigateTo('view-focus', {subjectId: ${escapeHtml(JSON.stringify(subjId))}})" style="background:var(--neon-gold); color:#000; border:none; padding:4px 8px; border-radius:4px; font-size:0.75rem; font-weight:bold; cursor:pointer;">Practice Now</button>` : ''}
                             </div>
                         </div>
                     `;
@@ -2195,7 +2740,7 @@ function renderAnalytics() {
                     const hardTopics = topics.filter(t => t.difficulty === 'Hard' && !t.completed).slice(0, 2);
                     const focusTopics = hardTopics.length > 0 ? hardTopics : topics.filter(t => !t.completed).slice(0, 2);
                     focusTopics.forEach(ft => {
-                        recsHtml += `<li><strong style="color: var(--text-main);">${w.area}:</strong> ${ft.name}</li>`;
+                        recsHtml += `<li><strong style="color: var(--text-main);">${escapeHtml(w.area)}:</strong> ${escapeHtml(ft.name)}</li>`;
                     });
                 });
                 topicRecs.innerHTML = recsHtml === '' ? '<li style="color: var(--text-muted);">No specific incomplete topics found in weak areas.</li>' : recsHtml;
@@ -2204,10 +2749,10 @@ function renderAnalytics() {
 
         // Readiness scores
         const getCourseConsistency = (courseName) => {
-            const courseSubjects = AppState.subjects.filter(s => s.course === courseName).map(s => s.id);
-            const courseSessions = AppState.sessions.filter(s => courseSubjects.includes(s.subjectId));
-            const coursePractice = (AppState.questionPractice || []).filter(p => p.course === courseName);
-            const courseMocks = (AppState.mockTests || []).filter(m => m.course === courseName);
+            const courseSubjects = AppState.subjects.filter(s => !isHiddenSubject(s) && s.course === courseName).map(s => s.id);
+            const courseSessions = AppState.sessions.filter(s => !isHiddenSession(s) && courseSubjects.includes(s.subjectId));
+            const coursePractice = (Array.isArray(AppState.questionPractice) ? AppState.questionPractice : []).filter(p => !isHiddenPractice(p) && p.course === courseName);
+            const courseMocks = (AppState.mockTests || []).filter(m => !isHiddenMock(m) && m.course === courseName);
             const activeDates = new Set();
             courseSessions.forEach(s => { const d = new Date(s.startTime || s.date); if(!isNaN(d)) activeDates.add(d.toDateString()); });
             coursePractice.forEach(p => { const d = new Date(p.date); if(!isNaN(d)) activeDates.add(d.toDateString()); });
@@ -2292,7 +2837,7 @@ function renderLiveClassAnalytics() {
             const maxCount = entries[0][1].count;
             let html = '';
             entries.forEach(([subjId, data]) => {
-                const subj = AppState.subjects.find(s => s.id === subjId);
+                const subj = getSubjectById(subjId);
                 const name = subj ? escapeHtml(subj.name) : 'Unknown';
                 const color = subj ? subj.color : '#0A84FF';
                 const pct = Math.min(100, Math.round((data.count / maxCount) * 100));
@@ -2336,37 +2881,52 @@ function renderLiveClassAnalytics() {
         weekCounts.push(lc.byWeek[wk] || 0);
     }
 
-    if (liveClassTrendChartInst) liveClassTrendChartInst.destroy();
-    liveClassTrendChartInst = new Chart(trendCtx, {
-        type: 'bar',
-        data: {
-            labels: weekLabels,
-            datasets: [{
-                label: 'Live Classes',
-                data: weekCounts,
-                backgroundColor: 'rgba(10, 132, 255, 0.25)',
-                borderColor: '#0A84FF',
-                borderWidth: 2,
-                borderRadius: 6
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: { legend: { display: false } },
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    ticks: { stepSize: 1 },
-                    grid: { color: 'rgba(255,255,255,0.06)' }
-                },
-                x: { grid: { display: false } }
+    const themeCols = getChartThemeColors();
+    Chart.defaults.color = themeCols.text;
+    if (liveClassTrendChartInst && liveClassTrendChartInst.ctx) {
+        liveClassTrendChartInst.data.labels = weekLabels;
+        liveClassTrendChartInst.data.datasets[0].data = weekCounts;
+        if (liveClassTrendChartInst.options?.scales?.y?.grid) liveClassTrendChartInst.options.scales.y.grid.color = themeCols.grid;
+        if (liveClassTrendChartInst.options?.scales?.y?.ticks) liveClassTrendChartInst.options.scales.y.ticks.color = themeCols.text;
+        if (liveClassTrendChartInst.options?.scales?.x?.ticks) liveClassTrendChartInst.options.scales.x.ticks.color = themeCols.text;
+        liveClassTrendChartInst.update('none');
+    } else {
+        if (liveClassTrendChartInst) liveClassTrendChartInst.destroy();
+        liveClassTrendChartInst = new Chart(trendCtx, {
+            type: 'bar',
+            data: {
+                labels: weekLabels,
+                datasets: [{
+                    label: 'Live Classes',
+                    data: weekCounts,
+                    backgroundColor: 'rgba(10, 132, 255, 0.25)',
+                    borderColor: '#0A84FF',
+                    borderWidth: 2,
+                    borderRadius: 6
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        ticks: { stepSize: 1, color: themeCols.text },
+                        grid: { color: themeCols.grid }
+                    },
+                    x: { grid: { display: false }, ticks: { color: themeCols.text } }
+                }
             }
-        }
-    });
+        });
+    }
 }
 
 function renderAnalyticsCharts(last14Days, dailyData, last6Months, monthlyData, subjArr) {
+    if (typeof Chart === 'undefined') return;
+    const t = getChartThemeColors();
+    Chart.defaults.color = t.text;
+
     const lineCtx = document.getElementById('dailyStudyLineChart');
     if (lineCtx) {
         const lineLabels = last14Days.map(d => d.substr(5).replace('-','/'));
@@ -2374,17 +2934,19 @@ function renderAnalyticsCharts(last14Days, dailyData, last6Months, monthlyData, 
         if (dailyStudyLineChartInst && dailyStudyLineChartInst.ctx) {
             dailyStudyLineChartInst.data.labels = lineLabels;
             dailyStudyLineChartInst.data.datasets[0].data = lineData;
+            if (dailyStudyLineChartInst.options?.scales?.y?.grid) dailyStudyLineChartInst.options.scales.y.grid.color = t.grid;
+            if (dailyStudyLineChartInst.options?.scales?.y?.ticks) dailyStudyLineChartInst.options.scales.y.ticks.color = t.text;
+            if (dailyStudyLineChartInst.options?.scales?.x?.ticks) dailyStudyLineChartInst.options.scales.x.ticks.color = t.text;
             dailyStudyLineChartInst.update('none');
         } else {
             if (dailyStudyLineChartInst) dailyStudyLineChartInst.destroy();
-            Chart.defaults.color = 'rgba(255, 255, 255, 0.6)';
             dailyStudyLineChartInst = new Chart(lineCtx, {
                 type: 'line',
                 data: {
                     labels: lineLabels,
                     datasets: [{ label: 'Hours', data: lineData, borderColor: '#0A84FF', backgroundColor: 'rgba(10, 132, 255, 0.1)', borderWidth: 3, tension: 0.4, fill: true }]
                 },
-                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: 'var(--glass-border)' } }, x: { grid: { display: false } } } }
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: t.grid }, ticks: { color: t.text } }, x: { grid: { display: false }, ticks: { color: t.text } } } }
             });
         }
     }
@@ -2395,6 +2957,9 @@ function renderAnalyticsCharts(last14Days, dailyData, last6Months, monthlyData, 
         if (monthlyStudyBarChartInst && monthlyStudyBarChartInst.ctx) {
             monthlyStudyBarChartInst.data.labels = last6Months;
             monthlyStudyBarChartInst.data.datasets[0].data = barData;
+            if (monthlyStudyBarChartInst.options?.scales?.y?.grid) monthlyStudyBarChartInst.options.scales.y.grid.color = t.grid;
+            if (monthlyStudyBarChartInst.options?.scales?.y?.ticks) monthlyStudyBarChartInst.options.scales.y.ticks.color = t.text;
+            if (monthlyStudyBarChartInst.options?.scales?.x?.ticks) monthlyStudyBarChartInst.options.scales.x.ticks.color = t.text;
             monthlyStudyBarChartInst.update('none');
         } else {
             if (monthlyStudyBarChartInst) monthlyStudyBarChartInst.destroy();
@@ -2404,7 +2969,7 @@ function renderAnalyticsCharts(last14Days, dailyData, last6Months, monthlyData, 
                     labels: last6Months,
                     datasets: [{ label: 'Hours', data: barData, backgroundColor: '#BF5AF2', borderRadius: 6 }]
                 },
-                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: 'var(--glass-border)' } }, x: { grid: { display: false } } } }
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: t.grid }, ticks: { color: t.text } }, x: { grid: { display: false }, ticks: { color: t.text } } } }
             });
         }
     }
@@ -2424,6 +2989,9 @@ function renderAnalyticsCharts(last14Days, dailyData, last6Months, monthlyData, 
         if (monthlyAttendanceBarChartInst && monthlyAttendanceBarChartInst.ctx) {
             monthlyAttendanceBarChartInst.data.labels = last6Months;
             monthlyAttendanceBarChartInst.data.datasets[0].data = attData;
+            if (monthlyAttendanceBarChartInst.options?.scales?.y?.grid) monthlyAttendanceBarChartInst.options.scales.y.grid.color = t.grid;
+            if (monthlyAttendanceBarChartInst.options?.scales?.y?.ticks) monthlyAttendanceBarChartInst.options.scales.y.ticks.color = t.text;
+            if (monthlyAttendanceBarChartInst.options?.scales?.x?.ticks) monthlyAttendanceBarChartInst.options.scales.x.ticks.color = t.text;
             monthlyAttendanceBarChartInst.update('none');
         } else {
             if (monthlyAttendanceBarChartInst) monthlyAttendanceBarChartInst.destroy();
@@ -2433,7 +3001,7 @@ function renderAnalyticsCharts(last14Days, dailyData, last6Months, monthlyData, 
                     labels: last6Months,
                     datasets: [{ label: 'Days Present', data: attData, backgroundColor: '#30D158', borderRadius: 6 }]
                 },
-                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, max: 31, grid: { color: 'var(--glass-border)' } }, x: { grid: { display: false } } } }
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, max: 31, grid: { color: t.grid }, ticks: { color: t.text } }, x: { grid: { display: false }, ticks: { color: t.text } } } }
             });
         }
     }
@@ -2449,13 +3017,14 @@ function renderAnalyticsCharts(last14Days, dailyData, last6Months, monthlyData, 
             subjectPieChartInst.data.labels = labels;
             subjectPieChartInst.data.datasets[0].data = data;
             subjectPieChartInst.data.datasets[0].backgroundColor = colors;
+            if (subjectPieChartInst.options?.plugins?.legend?.labels) subjectPieChartInst.options.plugins.legend.labels.color = t.legend;
             subjectPieChartInst.update('none');
         } else {
             if (subjectPieChartInst) subjectPieChartInst.destroy();
             subjectPieChartInst = new Chart(pieCtx, {
                 type: 'doughnut',
                 data: { labels, datasets: [{ data, backgroundColor: colors, borderWidth: 0 }] },
-                options: { responsive: true, cutout: '70%', plugins: { legend: { position: 'right', labels: { color: 'var(--text-main)' } } } }
+                options: { responsive: true, cutout: '70%', plugins: { legend: { position: 'right', labels: { color: t.legend } } } }
             });
         }
     }
@@ -2506,103 +3075,6 @@ function renderConsistencyHeatmap() {
     }
 }
 
-function generateAICoachAnalysis(type) {
-    // Stub - UI removed
-}
-
-function generateSmartInsights() {
-    const container = document.getElementById('smartInsightsContainer');
-    if (!container) return;
-    
-    container.innerHTML = '';
-    
-    const now = new Date();
-    const todayStr = TimeUtils.getDateKey(now);
-    
-    let html = '';
-
-    // Data Aggregation
-    let todaySecs = 0;
-    const courseTotals = { CSEB: 0, ACCA: 0 };
-    let morning = 0, afternoon = 0, night = 0;
-    const subjLastSeen = {};
-
-    // Pre-build subject lookup map to avoid O(n*m) .find() calls inside the loop
-    const subjMap = new Map(AppState.subjects.map(s => [s.id, s]));
-
-    AppState.sessions.forEach(s => {
-        const raw = s.startTime || s.date;
-        if (!raw) return;
-        const d = new Date(raw);
-        if (isNaN(d.getTime())) return;
-        
-        let dur = parseFloat(s.duration);
-        if (isNaN(dur) || dur <= 0) {
-            const endDate = new Date(s.endTime);
-            if (!isNaN(endDate.getTime())) dur = (endDate - d) / 1000;
-        }
-        if (isNaN(dur) || dur <= 0 || !isFinite(dur)) return;
-        
-        if (TimeUtils.getDateKey(d) === todayStr) {
-            todaySecs += dur;
-        }
-
-        // Time of Day (Chronotype)
-        const hour = d.getHours();
-        if (hour >= 5 && hour < 12) morning += dur;
-        else if (hour >= 12 && hour < 17) afternoon += dur;
-        else night += dur;
-
-        // Course Distribution (Last 7 days)
-        const diffDays = (now - d) / (1000 * 3600 * 24);
-        if (diffDays <= 7) {
-            const subj = subjMap.get(s.subjectId);
-            if (subj) {
-                if (subj.course === 'ACCA') courseTotals.ACCA += dur;
-                else courseTotals.CSEB += dur;
-            }
-        }
-
-        // Subject Neglect
-        if (s.subjectId) {
-            if (!subjLastSeen[s.subjectId] || d > subjLastSeen[s.subjectId]) {
-                subjLastSeen[s.subjectId] = d;
-            }
-        }
-    });
-
-    // 1. Burnout Warning
-    if (todaySecs > 10 * 3600) {
-        html += `<div class="insight-box" style="border-left-color: var(--neon-red);"><strong>Burnout Warning:</strong> You've studied over ${(todaySecs/3600).toFixed(1)} hours today. Remember to rest!</div>`;
-    }
-
-    // 2. Course Distribution
-    const weekTotal = courseTotals.CSEB + courseTotals.ACCA;
-    if (weekTotal > 0) {
-        const csebPct = Math.round((courseTotals.CSEB / weekTotal) * 100);
-        const accaPct = Math.round((courseTotals.ACCA / weekTotal) * 100);
-        if (false && csebPct > 70) {
-            html += `<div class="insight-box" style="border-left-color: var(--neon-blue);"><strong>Course Focus:</strong> You've dedicated ${csebPct}% of your time to CSEB this week.</div>`;
-        } else if (accaPct > 70) {
-            html += `<div class="insight-box" style="border-left-color: var(--neon-blue);"><strong>Course Focus:</strong> You've dedicated ${accaPct}% of your time to ACCA this week.</div>`;
-        } else if (false && csebPct > 0 && accaPct > 0) {
-            html += `<div class="insight-box" style="border-left-color: var(--neon-blue);"><strong>Balanced Focus:</strong> You're splitting your time between CSEB (${csebPct}%) and ACCA (${accaPct}%).</div>`;
-        }
-    }
-
-    // 3. Consistency & Momentum
-    const streaks = calculateStreaks();
-    if (streaks.current >= 3) {
-        html += `<div class="insight-box" style="border-left-color: var(--neon-gold);"><strong>Strong Momentum:</strong> You've logged sessions for ${streaks.current} consecutive days. Keep it up!</div>`;
-    }
-
-    if (html === '') {
-        html = '<div class="insight-box" style="color:var(--text-muted); border-left-color: var(--text-muted);">Log more sessions to generate smart insights!</div>';
-    }
-    
-    container.innerHTML = html;
-}
-
 // ==========================================
 // RETROSPECTIVE LOGGING
 // ==========================================
@@ -2650,8 +3122,10 @@ function initRetrospectiveLogging() {
         const type = document.getElementById('logTypeInput').value;
         const classPlatform = document.getElementById('logPlatformInput')?.value || '';
         const classLink = document.getElementById('logClassLinkInput')?.value || '';
-        const hours = parseInt(document.getElementById('logHoursInput').value, 10) || 0;
-        const minutes = parseInt(document.getElementById('logMinutesInput').value, 10) || 0;
+        const rawHours = parseInt(document.getElementById('logHoursInput').value, 10);
+        const rawMinutes = parseInt(document.getElementById('logMinutesInput').value, 10);
+        const hours = Math.max(0, isNaN(rawHours) ? 0 : rawHours);
+        const minutes = Math.max(0, isNaN(rawMinutes) ? 0 : rawMinutes);
         
         if (!dateKey || !subjectId) return alert('Date and Subject are required.');
         
@@ -2713,7 +3187,7 @@ function initRetrospectiveLogging() {
                 
                 // Automatically tick off the topics from the syllabus
                 if (topicsArray.length > 0 && subjectId) {
-                    const subj = AppState.subjects.find(s => s.id === subjectId);
+                    const subj = getSubjectById(subjectId);
                     if (subj) {
                         const cleanName = subj.name.replace(/\(cseb\)|\(acca\)/gi, '').trim().toLowerCase();
                         const courseCode = document.getElementById('logCourseInput').value;
@@ -2731,15 +3205,17 @@ function initRetrospectiveLogging() {
                                 saveData('csebSyllabus');
                             }
                         } else if (courseCode === 'ACCA' && AppState.accaTopics) {
+                            let accaChanged = false;
                             topicsArray.forEach(tName => {
                                 Object.keys(AppState.accaTopics).forEach(area => {
                                     const t = AppState.accaTopics[area].find(x => (x.name || x.topic || x) === tName);
                                     if (t && !t.completed) {
                                         t.completed = true;
-                                        saveData('accaTopics');
+                                        accaChanged = true;
                                     }
                                 });
                             });
+                            if (accaChanged) saveData('accaTopics');
                         }
                     }
                 }
@@ -2753,13 +3229,12 @@ function initRetrospectiveLogging() {
         saveData('sessions');
         saveData('attendance');
         
-        const subjObj = AppState.subjects.find(s => s.id === subjectId);
+        const subjObj = getSubjectById(subjectId);
         const subjName = subjObj ? subjObj.name : 'Unknown';
         addNotification('Session Logged', `Logged ${(durationSecs / 3600).toFixed(1)} hours for ${subjName}.`, 'success');
         
         document.getElementById('logSessionModal').classList.remove('active');
         if (typeof window.resetFocusTimerOnLog === 'function') { window.resetFocusTimerOnLog(); }
-        rebuildAnalyticsCache(true); // Force cache invalidation on new session
         debouncedRenderOverview();
         debouncedRenderAttendance();
         renderDayReport(dateKey);
@@ -2780,7 +3255,7 @@ function populateLogSubjects(course) {
     if (!select) return;
     select.innerHTML = '';
     const filtered = AppState.subjects.filter(s => {
-        if (!s || isCsebSubject(s)) return false;
+        if (!s || isHiddenSubject(s)) return false;
         if (course && course !== 'ALL' && s.course && s.course !== course) return false;
         return true;
     });
@@ -2802,7 +3277,7 @@ function populateLogTopics(subjId) {
     const topicDropdown = document.getElementById('logTopicDropdown');
     topicDropdown.innerHTML = '<option value="">-- Select a Topic (Optional) --</option>';
     
-    const subj = AppState.subjects.find(s => s.id === subjId);
+    const subj = getSubjectById(subjId);
     if (!subj) return;
     
     let syllabusTopics = null;
@@ -2854,7 +3329,7 @@ function renderLogTopicChips() {
     container.innerHTML = window._selectedLogTopics.map(t =>
         `<span style="background:rgba(255,214,10,0.12); color:var(--neon-gold); border:1px solid rgba(255,214,10,0.3); border-radius:12px; padding:4px 10px; font-size:0.8rem; font-weight:600; display:inline-flex; align-items:center; margin-bottom:4px;">
             ${escapeHtml(t)}
-            <span style="margin-left:6px; cursor:pointer; opacity:0.7;" onclick="window.removeLogTopic(event, '${escapeHtml(t).replace(/'/g, "\\'")}')">&times;</span>
+            <span style="margin-left:6px; cursor:pointer; opacity:0.7;" onclick="window.removeLogTopic(event, ${escapeHtml(JSON.stringify(t))})">&times;</span>
         </span>`
     ).join('');
 }
@@ -2907,9 +3382,13 @@ function initEditGoals() {
     });
 
     document.getElementById('saveGoalsBtn').addEventListener('click', () => {
-        AppState.goals.daily = parseInt(document.getElementById('goalDailyInput').value, 10) || 8;
-        AppState.goals.weekly = parseInt(document.getElementById('goalWeeklyInput').value, 10) || 40;
-        AppState.goals.monthly = parseInt(document.getElementById('goalMonthlyInput').value, 10) || 160;
+        const clampGoal = (id, def) => {
+            const v = parseInt(document.getElementById(id).value, 10);
+            return (isNaN(v) || v < 1) ? def : v;
+        };
+        AppState.goals.daily = clampGoal('goalDailyInput', 8);
+        AppState.goals.weekly = clampGoal('goalWeeklyInput', 40);
+        AppState.goals.monthly = clampGoal('goalMonthlyInput', 160);
         
         saveData('goals');
         debouncedRenderOverview();
@@ -2931,6 +3410,7 @@ function initTheme() {
             const isLight = document.body.classList.toggle('light-theme');
             localStorage.setItem('theme', isLight ? 'light' : 'dark');
             btn.textContent = isLight ? 'Dark Mode' : 'Light Mode';
+            applyChartTheme();
         });
         btn.textContent = savedTheme === 'light' ? 'Dark Mode' : 'Light Mode';
     }
@@ -2950,38 +3430,44 @@ function markAnalyticsDirty() {
 }
 
 const ACCA_STANDARDS_METADATA = {
-    // High Weight (Core FR Exam Drivers: Section B & C)
-    "IFRS 16 (Leases)": { weight: "High", examFocus: "ROU asset initial recognition, lease liability discounting & amortization, low-value/short-term exemptions." },
-    "IFRS 15 (Revenue)": { weight: "High", examFocus: "5-step revenue model, variable consideration, contract assets/liabilities, warranties." },
-    "CONSOLIDATION": { weight: "High", examFocus: "Group accounts (Section C, 20 marks), goodwill, NCI at fair value vs proportionate, intra-group sales & PURP." },
-    "FS PREPARATION": { weight: "High", examFocus: "Full Statement of Profit or Loss, OCI, and Statement of Financial Position with year-end trial balance adjustments." },
-    "INTERPRETATION": { weight: "High", examFocus: "20-mark Section C ratio analysis (profitability, liquidity, gearing, working capital) with operational insights." },
-    "IAS 16 (PPE)": { weight: "High", examFocus: "Component depreciation, revaluation surplus & reserves, complex asset disposal, dismantling provisions." },
-    "IAS 36 (Impairment)": { weight: "High", examFocus: "Cash-generating units (CGU), allocation of impairment losses (Goodwill first), reversals." },
-    "IAS 37 (Provisions)": { weight: "High", examFocus: "Present obligation, probable outflow, reliable estimate, restructuring provisions, contingent liabilities." },
-    "IAS 12 (Deferred Tax)": { weight: "High", examFocus: "Tax base vs carrying amount, deductible vs taxable temporary differences, revaluations." },
-    "IFRS 9 (Financial Instruments)": { weight: "High", examFocus: "Amortised cost with effective interest, FVTPL, FVTOCI debt vs equity, transaction costs." },
+    // High Weight (Core AA Exam Drivers: Section B Constructed Response)
+    "Audit Risk": { weight: "High", examFocus: "ISA 315: Link scenario events to financial statement assertions/risks of material misstatement, then pair with specific, actionable auditor responses (typically 16–20 marks)." },
+    "Substantive Procedure": { weight: "High", examFocus: "Use AEIOU action verbs (Agree, Enquire, Inspect, Observe, Recalculate), name the exact document/assertion tested, and cover receivables, inventory, payables, PPE, bank & payroll." },
+    "Internal Control": { weight: "High", examFocus: "Structure answers as Deficiency → Impact (consequence to the company) → Specific Control Recommendation, plus Tests of Control using observable evidence." },
+    "Reporting": { weight: "High", examFocus: "ISA 700/705/706: Distinguish material vs pervasive misstatements, Qualified / Adverse / Disclaimer opinions, Emphasis of Matter, Other Matter, and MURGC paragraphs." },
+    "Ethics": { weight: "High", examFocus: "ACCA Code of Ethics: Identify Self-interest, Self-review, Advocacy, Familiarity & Intimidation threats, explain the impact on objectivity, and propose concrete safeguards." },
+    "Sales & Receivables Cycle": { weight: "High", examFocus: "Order approval, dispatch/GDN matching to sales invoices, segregation of duties, aged receivables review, and credit limit enforcement." },
+    "Purchases & Payables Cycle": { weight: "High", examFocus: "Authorised POs, GRN three-way match, sequential numbering, supplier statement reconciliations, and payment batch dual-authorisation." },
+    "ISA 500 & 501 (Evidence, Inventory & Litigation)": { weight: "High", examFocus: "Sufficient & appropriate evidence, physical inventory count attendance (existence/completeness/cut-off), and legal confirmations for provisions/contingencies." },
+    "ISA 560 (Subsequent Events)": { weight: "High", examFocus: "Distinguish adjusting vs non-adjusting events and auditor duties before audit report date vs between report date and FS issue." },
+    "ISA 570 (Going Concern)": { weight: "High", examFocus: "Going concern indicators, management cash flow forecast review, disclosure adequacy, and Material Uncertainty Related to Going Concern reporting impact." },
 
     // Medium Weight
-    "IAS 38 (Intangibles)": { weight: "Medium", examFocus: "Research vs Development criteria (PIRATE), amortization, indefinite life testing." },
-    "IAS 40 (Investment Property)": { weight: "Medium", examFocus: "Fair value model through P&L vs cost model, transfers to/from inventory or owner-occupied PPE." },
-    "IAS 2 (Inventories)": { weight: "Medium", examFocus: "Lower of cost and net realizable value (NRV), FIFO and weighted average formulas." },
-    "IAS 33 (EPS)": { weight: "Medium", examFocus: "Basic EPS (bonus & rights issues), Diluted EPS with convertible bonds & share options." },
-    "IAS 20 (Gov Grants)": { weight: "Medium", examFocus: "Revenue grants vs capital grants, netting-off method vs deferred income." },
-    "IAS 23 (Borrowing Costs)": { weight: "Medium", examFocus: "Mandatory capitalisation for qualifying assets, suspension, investment income deduction." },
-    "IFRS 5 (Non-current Assets)": { weight: "Medium", examFocus: "Held for sale criteria, lower of carrying value and fair value less costs to sell, discontinued operations." },
-    "CASHFLOW STATEMENT": { weight: "Medium", examFocus: "Indirect method operating cashflows, cash payments for PPE acquisitions, tax & dividend flows." },
+    "Corporate Governance": { weight: "Medium", examFocus: "UK Corporate Governance Code principles: independent NEDs, separation of Chair/CEO, Audit Committee composition, and internal control oversight." },
+    "Quality Management": { weight: "Medium", examFocus: "ISQM 1 & ISA 220: Engagement Partner responsibilities, direction/supervision/review, Engagement Quality Review (EQR), and acceptance/continuance." },
+    "Payroll Cycle": { weight: "Medium", examFocus: "Segregation of HR/payroll/cashier duties, clocking-in controls, starter/leaver authorisation, and payroll exception reports." },
+    "Inventory & Cash Cycle": { weight: "Medium", examFocus: "Perpetual count controls, sequential count sheets, petty cash imprest system, and independent bank reconciliations." },
+    "ISA 265 (Control Deficiencies)": { weight: "Medium", examFocus: "Communicating significant internal control deficiencies in writing to Those Charged With Governance (Management Letter) with timing & purpose." },
+    "ISA 320 (Materiality)": { weight: "Medium", examFocus: "Benchmarks (5% PBT, 0.5–1% revenue, 1–2% total assets), performance materiality, and revising materiality if circumstances change." },
+    "ISA 240 (Fraud & Error)": { weight: "Medium", examFocus: "Management vs auditor responsibilities, professional scepticism, fraud triangle, journal entry testing, and revenue recognition presumption." },
+    "ISA 520 (Analytical Procedures)": { weight: "Medium", examFocus: "Use across planning (risk identification), substantive testing (plausibility & variance limits), and final overall review." },
+    "ISA 505 (External Confirmations)": { weight: "Medium", examFocus: "Positive vs negative receivables circularisations, alternative procedures for non-responses, and bank confirmation letters." },
+    "ISA 530 (Audit Sampling)": { weight: "Medium", examFocus: "Sampling vs non-sampling risk, random/systematic/haphazard selection, stratification, and projecting errors across the population." },
+    "ISA 540 (Accounting Estimates)": { weight: "Medium", examFocus: "Challenging management assumptions, retrospective review of prior-year estimates, and independent point estimates." },
+    "ISA 450 (Misstatements Evaluation)": { weight: "Medium", examFocus: "Accumulating uncorrected misstatements (trivial vs material), requesting adjustment, and impact on unmodified vs modified opinion." },
+    "ISA 701 (Key Audit Matters)": { weight: "Medium", examFocus: "Mandatory for listed entities: matters requiring significant auditor attention; KAM is never a substitute for a modified opinion." },
+    "Automated Tools & CAATs": { weight: "Medium", examFocus: "Audit software (data analytics, completeness/duplicate checks) vs Test Data (testing live vs dead IT controls in the client system)." },
+    "ISA 250 (Laws & Regulations)": { weight: "Medium", examFocus: "Direct vs indirect effect laws, auditor duty to identify non-compliance, and reporting responsibilities to TCWG or regulators." },
+    "ISA 610 (Internal Audit)": { weight: "Medium", examFocus: "Evaluating objectivity, competence, and systematic approach before relying on internal audit work; external auditor retains sole responsibility." },
 
     // Foundation & Standard Areas
-    "CONCEPTUAL FRAMEWORK": { weight: "Standard", examFocus: "Fundamental & enhancing qualitative characteristics, asset/liability definitions, measurement bases." },
-    "IAS 10 (Events After Reporting)": { weight: "Standard", examFocus: "Adjusting vs non-adjusting events, going concern impacts, disclosure." },
-    "IAS 8 (Accounting Policies)": { weight: "Standard", examFocus: "Changes in accounting policies (retrospective) vs accounting estimates (prospective), error corrections." },
-    "IAS 21 (Foreign Exchange)": { weight: "Standard", examFocus: "Individual foreign currency transactions, closing rate translation for monetary items." },
-    "IFRS 13 (Fair Value)": { weight: "Standard", examFocus: "3-level fair value hierarchy (quoted prices, observable inputs, unobservable inputs)." },
-    "IFRS 18 (Presentation)": { weight: "Standard", examFocus: "Operating, investing, and financing categories in the Statement of Profit or Loss." },
-    "IAS 41 (Agriculture)": { weight: "Standard", examFocus: "Biological assets at fair value less costs to sell, agricultural produce at harvest." },
-    "IAS 27 (Separate FS)": { weight: "Standard", examFocus: "Accounting for investments in subsidiaries, associates, and joint ventures in separate FS." },
-    "IFRS 9 (Hedging)": { weight: "Standard", examFocus: "Cash flow hedges vs fair value hedges, qualifying criteria, ineffective portion in P&L." }
+    "ISA 200 (Assurance & Objectives)": { weight: "Standard", examFocus: "Reasonable vs limited assurance, 5 elements of assurance engagements, audit expectation gap, and inherent limitations of audit." },
+    "ISA 210 (Engagement Letters & Acceptance)": { weight: "Standard", examFocus: "Preconditions for an audit, mandatory contents of engagement letters, and procedures prior to accepting a new client." },
+    "ISA 300 (Audit Planning)": { weight: "Standard", examFocus: "Overall audit strategy vs detailed audit plan, interim vs final audit timing, and benefits of effective planning." },
+    "ISA 230 (Audit Documentation)": { weight: "Standard", examFocus: "Standardised working paper headers, permanent vs current audit files, confidentiality, and retention requirements." },
+    "ISA 620 (Using an Expert)": { weight: "Standard", examFocus: "Assessing competence, capabilities, and objectivity of auditor's expert; never refer to the expert in an unmodified audit report." },
+    "Not-for-Profit Organisations": { weight: "Standard", examFocus: "Inherent control risks (cash donations, volunteers), completeness of income testing, and value-for-money (Economy, Efficiency, Effectiveness)." },
+    "ISA 580 (Written Representations)": { weight: "Standard", examFocus: "Management confirmation of FS responsibility & completeness; supplementary only and never a substitute for other audit evidence." }
 };
 
 function getStandardWiseAnalytics() {
@@ -3024,9 +3510,24 @@ function getStandardWiseAnalytics() {
         });
     });
 
+    const matchesTopicText = (itemName, text) => {
+        const inorm = norm(itemName);
+        const tnorm = norm(text);
+        if (!inorm || !tnorm) return false;
+        if (inorm === tnorm) return true;
+        // Match ISA codes accurately (e.g. "isa 570", "isa 315")
+        const isaCodes = inorm.match(/isa\s*\d+/g);
+        if (isaCodes && isaCodes.some(code => tnorm.includes(code))) return true;
+        // Match base phrase before parentheses if at least 5 chars (avoids "audit" matching all audit topics)
+        const base = inorm.split('(')[0].trim();
+        if (base.length >= 5 && (tnorm.includes(base) || (tnorm.length >= 5 && base.includes(tnorm)))) return true;
+        return false;
+    };
+
     // Scan sessions
     if (Array.isArray(AppState.sessions)) {
         AppState.sessions.forEach(s => {
+            if (isHiddenSession(s)) return;
             const rawDate = s.startTime || s.date;
             if (!rawDate) return;
             const d = new Date(rawDate);
@@ -3041,8 +3542,7 @@ function getStandardWiseAnalytics() {
                 if (topicLookup[n]) matchedItems.add(topicLookup[n]);
                 else {
                     standardList.forEach(item => {
-                        const inorm = norm(item.name);
-                        if (n && (inorm.includes(n) || n.includes(inorm.split(' ')[0]))) matchedItems.add(item);
+                        if (matchesTopicText(item.name, ct)) matchedItems.add(item);
                     });
                 }
             });
@@ -3050,9 +3550,7 @@ function getStandardWiseAnalytics() {
             if (matchedItems.size === 0 && s.notes) {
                 const notesLower = s.notes.toLowerCase();
                 standardList.forEach(item => {
-                    const codeNum = item.name.split('(')[0].trim().toLowerCase();
-                    if (codeNum && notesLower.includes(codeNum)) matchedItems.add(item);
-                    else if (item.name.toLowerCase().includes('consolidation') && notesLower.includes('consolidation')) matchedItems.add(item);
+                    if (matchesTopicText(item.name, notesLower)) matchedItems.add(item);
                 });
             }
 
@@ -3067,10 +3565,11 @@ function getStandardWiseAnalytics() {
     // Scan question practice
     if (Array.isArray(AppState.questionPractice)) {
         AppState.questionPractice.forEach(p => {
+            if (isHiddenPractice(p)) return;
             const key = p.topic || p.syllabusArea;
             if (!key) return;
             const n = norm(key);
-            const item = topicLookup[n] || standardList.find(s => norm(s.name).includes(n) || n.includes(norm(s.name)));
+            const item = topicLookup[n] || standardList.find(s => matchesTopicText(s.name, key));
             if (item) {
                 item.practiceAtt += (p.attempted || 0);
                 item.practiceCor += (p.correct || 0);
@@ -3081,13 +3580,16 @@ function getStandardWiseAnalytics() {
     // Scan workout bank
     if (Array.isArray(AppState.workoutQuestions)) {
         AppState.workoutQuestions.forEach(q => {
+            if (isHiddenWorkoutQuestion(q)) return;
             const key = q.subtopic || q.subject;
             if (!key) return;
             const n = norm(key);
-            const item = topicLookup[n] || standardList.find(s => norm(s.name).includes(n) || n.includes(norm(s.name)));
-            if (item && q.practiceStats) {
-                item.practiceAtt += (q.practiceStats.attempted || 0);
-                item.practiceCor += (q.practiceStats.correct || 0);
+            const item = topicLookup[n] || standardList.find(s => matchesTopicText(s.name, key));
+            if (item) {
+                const att = (q.timesAttempted !== undefined ? q.timesAttempted : q.practiceStats?.attempted) || 0;
+                const cor = (q.timesCorrect !== undefined ? q.timesCorrect : q.practiceStats?.correct) || 0;
+                item.practiceAtt += att;
+                item.practiceCor += cor;
             }
         });
     }
@@ -3095,10 +3597,11 @@ function getStandardWiseAnalytics() {
     // Scan mocks
     if (Array.isArray(AppState.mockTests)) {
         AppState.mockTests.forEach(m => {
+            if (isHiddenMock(m)) return;
             const key = m.topic || m.syllabusArea;
             if (!key) return;
             const n = norm(key);
-            const item = topicLookup[n] || standardList.find(s => norm(s.name).includes(n) || n.includes(norm(s.name)));
+            const item = topicLookup[n] || standardList.find(s => matchesTopicText(s.name, key));
             if (item && m.score !== undefined && m.maxScore) {
                 item.mockScores.push(Math.round((m.score / m.maxScore) * 100));
             }
@@ -3156,10 +3659,10 @@ function getStandardWiseAnalytics() {
 
 window.startFocusOnStandard = function(standardName) {
     if (!standardName) return;
-    const frSubject = (AppState.subjects || []).find(s => !isCsebSubject(s));
+    const aaSubject = getAaSubject();
     
     sessionStorage.setItem('navigationContext', JSON.stringify({
-        subjectId: frSubject ? frSubject.id : '',
+        subjectId: aaSubject ? aaSubject.id : '',
         topicName: standardName
     }));
     
@@ -3175,7 +3678,7 @@ window.startFocusOnStandard = function(standardName) {
             const container = document.querySelector('.session-setup');
             if (container) container.insertBefore(display, container.firstChild);
         }
-        display.innerHTML = `🎯 Target Standard: <b>${escapeHtml(standardName)}</b>`;
+        display.innerHTML = `🎯 Target AA Topic: <b>${escapeHtml(standardName)}</b>`;
         window._pendingFocusStandard = standardName;
     }, 50);
 };
@@ -3199,12 +3702,6 @@ window.practiceStandardInWorkout = function(standardName) {
     }, 50);
 };
 
-function renderOverviewAiRecommendation() {
-    // Disabled: AI recommendation is now exclusively displayed in Analytics
-    const container = document.getElementById('overviewAiRecommendationContainer');
-    if (container) container.style.display = 'none';
-}
-
 function renderAnalyticsAiRecommendation() {
     const aiSubjectEl = document.getElementById('aiSuggestedSubject');
     const aiInsightEl = document.getElementById('aiSuggestedInsight');
@@ -3222,7 +3719,7 @@ function renderAnalyticsAiRecommendation() {
 
     aiSubjectEl.innerHTML = `
         <div style="font-size: 0.8rem; color: ${weightColor}; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; font-weight: 700;">
-            🎯 Recommended Standard • ${top.weight} Exam Weight
+            🎯 Recommended AA Topic • ${top.weight} Exam Weight
         </div>
         <div style="display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;">
             <span>${escapeHtml(top.name)}</span>
@@ -3236,11 +3733,11 @@ function renderAnalyticsAiRecommendation() {
     if (top.accuracy !== null && top.accuracy < 60) {
         reasonText = `Practice accuracy is currently <b>${top.accuracy}%</b> (${top.practiceCor}/${top.practiceAtt} correct). Core standard needing immediate reinforcement.`;
     } else if (!top.lastStudied) {
-        reasonText = `Untested and unstudied in your logs. High frequency ACCA Financial Reporting standard with heavy mark allocation.`;
+        reasonText = `Untested and unstudied in your logs. High-frequency ACCA Audit & Assurance topic with major Section A & B exam marks.`;
     } else if (top.daysSinceLastStudied > 7) {
         reasonText = `Last studied <b>${top.daysSinceLastStudied} days ago</b> (${(top.totalSecs/3600).toFixed(1)}h total). Retention decay risk is elevated.`;
     } else {
-        reasonText = `Key syllabus area with high Section B & C exam allocation. Keep your momentum going.`;
+        reasonText = `Key ACCA AA syllabus area tested heavily in Section A OT cases & Section B constructed response questions. Keep your momentum going.`;
     }
 
     const statusPill = top.accuracy !== null 
@@ -3256,7 +3753,7 @@ function renderAnalyticsAiRecommendation() {
     aiInsightEl.innerHTML = `
         <div style="margin-bottom: 6px; line-height: 1.5;">${reasonText}</div>
         <div style="margin-bottom: 10px; display: flex; flex-wrap: wrap; gap: 4px;">${statusPill}${recencyPill}${areaPill}</div>
-        <div style="color: #e0e0e0; font-size: 0.88rem; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 8px; border-left: 3px solid ${weightColor};">
+        <div class="theme-surface-muted" style="color: var(--text-main); font-size: 0.88rem; padding: 8px 12px; border-radius: 8px; border-left: 3px solid ${weightColor};">
             <b>Exam Tip:</b> ${escapeHtml(top.examFocus)}
         </div>
     `;
@@ -3312,6 +3809,7 @@ function rebuildAnalyticsCache(force = false) {
     const thisMonthKey = TimeUtils.getMonthKey(now);
     
     AppState.sessions.forEach(s => {
+        if (isHiddenSession(s)) return;
         const rawStart = s.startTime || s.date;
         if (!rawStart) return; 
 
@@ -3342,7 +3840,7 @@ function rebuildAnalyticsCache(force = false) {
         
         if (s.subjectId) {
             const subj = getSubjectById(s.subjectId);
-            if (!isCsebSubject(subj)) {
+            if (!isHiddenSubject(subj)) {
                 cacheData.subjTotals[s.subjectId] = (cacheData.subjTotals[s.subjectId] || 0) + dur;
             }
         }
@@ -3372,71 +3870,9 @@ function rebuildAnalyticsCache(force = false) {
 }
 
 function migrateData() {
-    if (AppState.dataVersion < 2) {
-        // Migrate accaTopics from Array to Categorized Object
-        if (Array.isArray(AppState.accaTopics)) {
-            const oldArray = AppState.accaTopics;
-            const newObj = {
-                "IAS Standards": [],
-                "IFRS Standards": [],
-                "Consolidation": [],
-                "Interpretation": [],
-                "Ethics": []
-            };
-            
-            oldArray.forEach(t => {
-                const nameLower = t.name.toLowerCase();
-                let cat = "IAS Standards"; // fallback
-                if (nameLower.includes("ifrs")) cat = "IFRS Standards";
-                else if (nameLower.includes("consolidation")) cat = "Consolidation";
-                else if (nameLower.includes("interpretation")) cat = "Interpretation";
-                else if (nameLower.includes("ethic")) cat = "Ethics";
-                else cat = "IAS Standards";
-                
-                newObj[cat].push({ name: t.name, completed: t.completed, difficulty: "Medium" });
-            });
-            
-            AppState.accaTopics = newObj;
-            saveData('accaTopics');
-        }
-        
-        // Add difficulty to CSEB syllabus if missing
-        if (typeof AppState.csebSyllabus === 'object') {
-            Object.keys(AppState.csebSyllabus).forEach(cat => {
-                AppState.csebSyllabus[cat].forEach(t => {
-                    if (!t.difficulty) t.difficulty = "Medium";
-                });
-            });
-            saveData('csebSyllabus');
-        }
-
-        AppState.dataVersion = 2;
-        saveData('system');
-    }
-    
-    if (AppState.dataVersion < 3) {
-        // Inject missing IAS standards for existing users
-        if (AppState.accaTopics) {
-            const targetCategory = AppState.accaTopics['Standards'] ? 'Standards' : (AppState.accaTopics['IAS Standards'] ? 'IAS Standards' : null);
-            
-            if (targetCategory) {
-                const missing = [
-                    { name: "IAS 2 (Inventories)", completed: false, difficulty: "Medium" },
-                    { name: "IAS 10 (Events After Reporting)", completed: false, difficulty: "Easy" },
-                    { name: "IAS 27 (Separate FS)", completed: false, difficulty: "Hard" },
-                    { name: "IAS 41 (Agriculture)", completed: false, difficulty: "Medium" }
-                ];
-                
-                missing.forEach(m => {
-                    if (!AppState.accaTopics[targetCategory].find(t => t.name.includes(m.name.split(' ')[0] + ' ' + m.name.split(' ')[1]))) {
-                        AppState.accaTopics[targetCategory].unshift(m); // push to top
-                    }
-                });
-                saveData('accaTopics');
-            }
-        }
-        
-        AppState.dataVersion = 3;
+    // Legacy FR v2/v3 migrations superseded by ACCA AA (v4)
+    if (AppState.dataVersion < 4) {
+        AppState.dataVersion = 4;
         saveData('system');
     }
 }
@@ -3455,7 +3891,6 @@ window.initApp = function() {
         initFocusMode();
         initSchedule();
         initWorkout();
-        initTasks();
         debouncedRenderOverview();
 
         if (typeof window.checkForUpdates === 'function') {
@@ -3513,12 +3948,6 @@ window.initApp = function() {
 // ==========================================
 // WORKOUT — Question Bank & Drill
 // ==========================================
-
-let _drillQueue = [];      // shuffled questions for current drill
-let _drillIndex = 0;       // current position in queue
-let _drillCorrect = 0;     // got-it count
-let _drillWrong = [];      // wrong question objects
-let _drillAnswerShown = false; // whether card is flipped
 
 // ── Helpers ────────────────────────────────
 function getWorkoutSubjectsForCourse(course) {
@@ -3598,8 +4027,10 @@ function getPredefinedSubtopics(course, subject) {
     if (subject && subject !== 'ALL') {
         if (course === 'CSEB' && AppState.csebSyllabus && AppState.csebSyllabus[subject]) {
             subtopics = AppState.csebSyllabus[subject].map(t => t.name);
-        } else if (course === 'ACCA' && AppState.accaTopics && AppState.accaTopics[subject]) {
-            subtopics = AppState.accaTopics[subject].map(t => t.name);
+        } else if ((course === 'ACCA' || course === 'ALL') && AppState.accaTopics) {
+            if (AppState.accaTopics[subject]) {
+                subtopics = AppState.accaTopics[subject].map(t => t.name);
+            }
         }
     }
     return subtopics;
@@ -3612,7 +4043,7 @@ function populateWbSubtopicFilter() {
     const filterSel = document.getElementById('wbSubtopicFilter');
     if (!filterSel) return;
     
-    let pool = AppState.workoutQuestions;
+    let pool = AppState.workoutQuestions.filter(q => !isHiddenWorkoutQuestion(q));
     if (course !== 'ALL') pool = pool.filter(q => q.course === course);
     if (subject !== 'ALL') pool = pool.filter(q => q.subject === subject);
     
@@ -3631,7 +4062,7 @@ function populateWqSubtopicList() {
     const subtopicSelect = document.getElementById('wqSubtopic');
     if (!subtopicSelect) return;
     
-    let pool = AppState.workoutQuestions;
+    let pool = AppState.workoutQuestions.filter(q => !isHiddenWorkoutQuestion(q));
     pool = pool.filter(q => q.course === course);
     if (subject) pool = pool.filter(q => q.subject === subject);
     
@@ -3703,7 +4134,7 @@ window.renderWorkoutBank = function() {
 
 
 
-    let filtered = qs.filter(q => q.course !== 'CSEB');
+    let filtered = qs.filter(q => !isHiddenWorkoutQuestion(q));
     if (courseFilter !== 'ALL') filtered = filtered.filter(q => q.course === courseFilter);
     if (subjFilter !== 'ALL') filtered = filtered.filter(q => q.subject === subjFilter);
     if (subtopicFilter !== 'ALL') filtered = filtered.filter(q => q.subtopic === subtopicFilter);
@@ -3726,8 +4157,8 @@ window.renderWorkoutBank = function() {
             const dB = new Date(b.createdAt || 0).getTime();
             return dA - dB;
         } else if (sortFilter === 'TOPIC') {
-            const topicA = (a.course || '') + (a.subject || '') + (a.subtopic || '');
-            const topicB = (b.course || '') + (b.subject || '') + (b.subtopic || '');
+            const topicA = [a.course || '', a.subject || '', a.subtopic || ''].join('|');
+            const topicB = [b.course || '', b.subject || '', b.subtopic || ''].join('|');
             if (topicA === topicB) {
                 return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
             }
@@ -3742,7 +4173,7 @@ window.renderWorkoutBank = function() {
     }
 
     const diffColor = { Easy: 'var(--neon-green)', Medium: 'var(--neon-gold)', Hard: 'var(--neon-red)' };
-    const globalIdxMap = new Map(qs.map((q, i) => [q.id, i + 1]));
+    const globalIdxMap = new Map(AppState.workoutQuestions.filter(q => !isHiddenWorkoutQuestion(q)).map((q, i) => [q.id, i + 1]));
     list.innerHTML = filtered.map((q) => {
         const globalIdx = globalIdxMap.get(q.id) || 0;
         const tags = (q.tags || []).map(t => `<span style="background:rgba(41,151,255,0.12); color:var(--neon-blue); padding:2px 8px; border-radius:12px; font-size:0.72rem; margin-right:4px;">${escapeHtml(t)}</span>`).join('');
@@ -3964,8 +4395,8 @@ window.saveWorkoutQuestion = function() {
 
     // Permanently group by Topic so Q-numbers are sequential for the same topic
     AppState.workoutQuestions.sort((a, b) => {
-        const topicA = (a.course || '') + (a.subject || '') + (a.subtopic || '');
-        const topicB = (b.course || '') + (b.subject || '') + (b.subtopic || '');
+        const topicA = [a.course || '', a.subject || '', a.subtopic || ''].join('|');
+        const topicB = [b.course || '', b.subject || '', b.subtopic || ''].join('|');
         if (topicA === topicB) {
             return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
         }
@@ -3985,190 +4416,11 @@ window.deleteWorkoutQuestion = function(id) {
     renderWorkoutBank();
 };
 
-// ── Drill Logic ─────────────────────────────
-function showDrillSetup() {
-    // Drill tab removed — no-op
-}
-
-window.startWorkoutDrill = function() {
-    // Drill feature removed — no-op
-    console.warn('Drill feature has been removed.');
-};
-
-
-function renderDrillCard() {
-    // Drill tab removed — no-op
-}
-
-window.toggleDrillAnswer = function() {
-    if (_drillAnswerShown) return;
-    _drillAnswerShown = true;
-    document.getElementById('drillAnswerBlock').style.display = '';
-    document.getElementById('drillTapHint').style.display = 'none';
-    document.getElementById('drillActionBtns').style.display = 'flex';
-};
-
-window.markDrillQuestion = function(correct) {
-    if (!_drillAnswerShown) return;
-    const q = _drillQueue[_drillIndex];
-    if (correct) {
-        _drillCorrect++;
-        q.timesCorrect = (q.timesCorrect || 0) + 1;
-    } else {
-        _drillWrong.push(q);
-    }
-    q.timesAttempted = (q.timesAttempted || 0) + 1;
-    saveData('workout');
-
-    _drillIndex++;
-    if (_drillIndex >= _drillQueue.length) {
-        finishDrill();
-    } else {
-        renderDrillCard();
-    }
-};
-
-window.exitWorkoutDrill = function() { showDrillSetup(); };
-
-function finishDrill() {
-    const total = _drillQueue.length;
-    const pct = total > 0 ? Math.round((_drillCorrect / total) * 100) : 0;
-
-    AppState.workoutStats.totalDone++;
-    AppState.workoutStats.totalCorrect += _drillCorrect;
-    saveData('workoutStats');
-
-    document.getElementById('drillSetupScreen').style.display = 'none';
-    document.getElementById('drillActiveScreen').style.display = 'none';
-    document.getElementById('drillResultsScreen').style.display = '';
-
-    document.getElementById('drillFinalScore').textContent = `${pct}%`;
-
-    const badge = document.getElementById('drillAccuracyBadge');
-    if (pct >= 80) { badge.textContent = '🏆 Excellent!'; badge.style.background = 'rgba(48,209,88,0.2)'; badge.style.color = 'var(--neon-green)'; }
-    else if (pct >= 60) { badge.textContent = '👍 Good'; badge.style.background = 'rgba(255,214,10,0.2)'; badge.style.color = 'var(--neon-gold)'; }
-    else { badge.textContent = '📖 Keep Practicing'; badge.style.background = 'rgba(255,69,58,0.2)'; badge.style.color = 'var(--neon-red)'; }
-
-    const weakDiv = document.getElementById('drillWeakList');
-    if (_drillWrong.length > 0) {
-        weakDiv.innerHTML = `<h4 style="color:var(--neon-red); margin-bottom:8px;">📌 Questions to Review (${_drillWrong.length})</h4>` +
-            _drillWrong.map((q, i) => `<div style="background:rgba(255,69,58,0.06); border-left:3px solid var(--neon-red); padding:8px 12px; border-radius:6px; margin-bottom:6px; font-size:0.85rem;"><b>Q${i+1}:</b> ${escapeHtml(q.question)}</div>`).join('');
-    } else {
-        weakDiv.innerHTML = '<div style="color:var(--neon-green); text-align:center; padding:10px;">🎯 Perfect score! All correct!</div>';
-    }
-
-    addNotification('Workout Done!', `Score: ${_drillCorrect}/${total} (${pct}%)`, pct >= 60 ? 'success' : 'info');
-}
-
 // ── Init ─────────────────────────────────────
 function initWorkout() {
     populateWbSubjectFilter();
     renderWorkoutBank();
 }
-
-// ==========================================
-// TO-DO LIST FEATURE
-// ==========================================
-function initTasks() {
-    const form = document.getElementById('taskForm');
-    if (form) {
-        form.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const input = document.getElementById('taskInput');
-            const priority = document.getElementById('taskPriority');
-            if (!input || !input.value.trim()) return;
-
-            const newTask = {
-                id: 'todo_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
-                text: input.value.trim(),
-                priority: priority ? priority.value : 'medium',
-                completed: false,
-                createdAt: new Date().toISOString()
-            };
-
-            if (!AppState.todos) AppState.todos = [];
-            AppState.todos.unshift(newTask);
-            saveData('todos');
-            input.value = '';
-            renderTasks();
-            addNotification('Task Added', `"${newTask.text}" has been added to your to-do list.`, 'success');
-        });
-    }
-    renderTasks();
-}
-
-window.renderTasks = function() {
-    const container = document.getElementById('taskListContainer');
-    const completedCount = document.getElementById('taskCompletedCount');
-    const totalCount = document.getElementById('taskTotalCount');
-    if (!container) return;
-
-    const todos = AppState.todos || [];
-    if (completedCount) completedCount.textContent = todos.filter(t => t.completed).length;
-    if (totalCount) totalCount.textContent = todos.length;
-
-    if (todos.length === 0) {
-        container.innerHTML = `<div style="text-align:center; padding:40px 20px; background:var(--glass-bg); border:1px solid var(--glass-border); border-radius:16px; color:var(--text-muted);">
-            <div style="font-size:3rem; margin-bottom:10px;">✨</div>
-            <p style="margin:0; font-size:1.1rem;">Your task list is completely clean! Add a task above to get organized.</p>
-        </div>`;
-        return;
-    }
-
-    const priorityColors = {
-        low: 'var(--neon-gold, #FFD60A)',
-        medium: 'var(--neon-blue, #0A84FF)',
-        high: 'var(--neon-red, #FF453A)'
-    };
-    const priorityNames = { low: 'Low', medium: 'Medium', high: 'High' };
-
-    container.innerHTML = todos.map(t => `
-        <div id="todo_row_${t.id}" style="display:flex; align-items:center; justify-content:space-between; padding:16px; background:var(--glass-bg); border:1px solid var(--glass-border); border-radius:14px; transition:all 0.2s ease; opacity:${t.completed ? 0.6 : 1}; ${t.completed ? 'text-decoration:line-through;' : ''}">
-            <label style="display:flex; align-items:center; gap:14px; flex:1; cursor:pointer; margin:0; user-select:none;">
-                <input type="checkbox" ${t.completed ? 'checked' : ''} onchange="window.toggleTask('${t.id}', this.checked)" style="width:22px; height:22px; cursor:pointer; accent-color:var(--neon-blue); flex-shrink:0;">
-                <div style="display:flex; flex-direction:column; gap:4px;">
-                    <span style="font-size:1.05rem; color:var(--text-main); font-weight:500;">${escapeHtml(t.text)}</span>
-                    <span style="font-size:0.75rem; color:var(--text-muted); display:inline-block; border-left:3px solid ${priorityColors[t.priority] || '#A1A1AA'}; padding-left:6px;">${priorityNames[t.priority] || 'Normal'} Priority</span>
-                </div>
-            </label>
-            <button onclick="window.deleteTask('${t.id}')" class="btn btn-outline" style="padding:8px 12px; color:var(--neon-red); border-color:transparent; background:rgba(255,69,58,0.08); transition:all 0.2s; flex-shrink:0;" title="Delete task">🗑️</button>
-        </div>
-    `).join('');
-};
-
-window.toggleTask = function(id, checkedVal) {
-    if (!AppState.todos) return;
-    const task = AppState.todos.find(t => t.id === id);
-    if (task) {
-        if (typeof checkedVal === 'boolean') {
-            task.completed = checkedVal;
-        } else {
-            task.completed = !task.completed;
-        }
-        saveData('todos');
-
-        // In-place DOM styling to prevent list jumping and dropped clicks
-        const completedCount = document.getElementById('taskCompletedCount');
-        if (completedCount) completedCount.textContent = AppState.todos.filter(t => t.completed).length;
-
-        const row = document.getElementById('todo_row_' + id);
-        if (row) {
-            row.style.opacity = task.completed ? '0.6' : '1';
-            row.style.textDecoration = task.completed ? 'line-through' : 'none';
-            const cb = row.querySelector('input[type="checkbox"]');
-            if (cb && cb.checked !== task.completed) cb.checked = task.completed;
-        } else {
-            renderTasks();
-        }
-    }
-};
-
-window.deleteTask = function(id) {
-    if (!AppState.todos) return;
-    AppState.todos = AppState.todos.filter(t => t.id !== id);
-    saveData('todos');
-    renderTasks();
-};
 
 // ==========================================
 // MOCKS & PRACTICE
@@ -4184,12 +4436,12 @@ function renderPracticeTotals() {
 
     let totalAtt = 0, totalCor = 0;
     if (Array.isArray(AppState.questionPractice)) {
-        let filteredPractice = AppState.questionPractice;
+        let filteredPractice = AppState.questionPractice.filter(p => !isHiddenPractice(p));
         if (courseFilter && courseFilter !== '') filteredPractice = filteredPractice.filter(p => p.course === courseFilter);
         if (areaFilter && areaFilter !== '') filteredPractice = filteredPractice.filter(p => p.syllabusArea === areaFilter);
         if (topicFilter && topicFilter !== '') filteredPractice = filteredPractice.filter(p => p.topic === topicFilter);
 
-        filteredPractice.forEach(p => { totalAtt += p.attempted; totalCor += p.correct; });
+        filteredPractice.forEach(p => { totalAtt += (p.attempted || 0); totalCor += (p.correct || 0); });
     } else {
         totalAtt = AppState.questionPractice.attempted || 0;
         totalCor = AppState.questionPractice.correct || 0;
@@ -4278,7 +4530,8 @@ function initMocksAndPractice() {
         addBtn.onclick = () => {
         const addAtt = parseInt(document.getElementById('practiceAddAttempted').value, 10) || 0;
         const addCor = parseInt(document.getElementById('practiceAddCorrect').value, 10) || 0;
-        if(addAtt === 0 && addCor === 0) return;
+        if (addAtt < 1) return alert('Questions attempted must be at least 1.');
+        if (addCor < 0 || addCor > addAtt) return alert('Correct answers must be between 0 and Attempted.');
         
         const c = document.getElementById('practiceCourseInput')?.value;
         const areaVal = document.getElementById('practiceAreaInput')?.value;
@@ -4387,14 +4640,18 @@ function initMocksAndPractice() {
         const course = document.getElementById('mockCourseInput').value;
         const area = document.getElementById('mockAreaInput').value || 'General';
         const topic = document.getElementById('mockTopicInput')?.value || '';
-        const name = document.getElementById('mockNameInput').value;
-        const score = parseFloat(document.getElementById('mockScoreInput').value) || 0;
-        const max = parseFloat(document.getElementById('mockMaxScoreInput').value) || 100;
+        const name = (document.getElementById('mockNameInput').value || '').trim();
+        const rawScore = parseFloat(document.getElementById('mockScoreInput').value);
+        const rawMax = parseFloat(document.getElementById('mockMaxScoreInput').value);
+        const score = isNaN(rawScore) ? 0 : rawScore;
+        const max = isNaN(rawMax) ? 100 : rawMax;
         const notes = document.getElementById('mockNotesInput')?.value || '';
         let topicsCovered = [];
         try { topicsCovered = JSON.parse(document.getElementById('mockTopicsJson')?.value || '[]'); } catch(e) {}
         
-        if(!name) return alert('Mock Name is required!');
+        if (!name) return alert('Mock Name is required!');
+        if (max <= 0) return alert('Max Score must be greater than 0.');
+        if (score < 0 || score > max) return alert('Score must be between 0 and Max Score.');
         
         AppState.mockTests.push({
             id: generateId(),
@@ -4416,7 +4673,7 @@ function initMocksAndPractice() {
         const before = (AppState.upcomingMocks || []).length;
         AppState.upcomingMocks = (AppState.upcomingMocks || []).filter(m => {
             if (window._linkedUpcomingMockId && m.id === window._linkedUpcomingMockId) return false;
-            return !(m.name.toLowerCase().trim().replace(/[^a-z0-9]/g, '') === nameLower && m.course === course);
+            return !((m.name || '').toLowerCase().trim().replace(/[^a-z0-9]/g, '') === nameLower && m.course === course);
         });
         window._linkedUpcomingMockId = null;
         if (AppState.upcomingMocks.length < before) {
@@ -4448,7 +4705,7 @@ function renderMockTotals() {
     if (!container) return;
     
     const mocks = AppState.mockTests || [];
-    const courseMocks = mocks.filter(m => m.course === currentMockAnalyticsTab);
+    const courseMocks = mocks.filter(m => !isHiddenMock(m) && m.course === currentMockAnalyticsTab);
     
     if (courseMocks.length === 0) {
         container.innerHTML = `
@@ -4494,12 +4751,13 @@ function renderMocksHistory() {
     if(!tbody) return;
     tbody.innerHTML = '';
     
-    const sorted = [...AppState.mockTests].sort((a,b) => new Date(b.date) - new Date(a.date));
+    const sorted = [...AppState.mockTests].filter(m => !isHiddenMock(m)).sort((a,b) => new Date(b.date) - new Date(a.date));
     if(sorted.length === 0) {
         tbody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding:20px;">No mock exams logged</td></tr>';
         return;
     }
     
+    const frag = document.createDocumentFragment();
     sorted.forEach(m => {
         const pct = Math.round((m.score / (m.maxScore || 1)) * 100);
         let color = 'var(--neon-green)';
@@ -4509,28 +4767,30 @@ function renderMocksHistory() {
         const topicChips = (m.topicsCovered && m.topicsCovered.length > 0)
             ? m.topicsCovered.map(t => `<span style="background:rgba(41,151,255,0.12); color:var(--neon-blue); border:1px solid rgba(41,151,255,0.3); padding:2px 8px; border-radius:12px; font-size:0.7rem; font-weight:600; margin-right:4px;">${escapeHtml(t)}</span>`).join('')
             : '';
-        
+        const md = parseLocalDate(m.date);
+        const mDateStr = md ? md.toLocaleDateString() : escapeHtml(m.date || '-');
         const tr = document.createElement('tr');
         tr.style.borderBottom = '1px solid var(--glass-border)';
         tr.innerHTML = `
-            <td style="padding:15px 10px;">${(function(){var d=new Date(m.date);return !isNaN(d.getTime())?d.toLocaleDateString():(m.date||"-");})()}</td>
+            <td style="padding:15px 10px;">${mDateStr}</td>
             <td style="padding:15px 10px;">
                 <div class="mock-name-title" style="font-weight: 600; color: var(--text-main); word-break: break-word; line-height: 1.3;"></div>
                 <div style="font-size: 0.8em; color: var(--text-muted); margin-top: 4px;">
-                    ${m.course} - ${m.syllabusArea}
-                    ${m.topic && m.topic !== 'All Topics' && m.topic !== '' ? ' &bull; ' + m.topic : ''}
+                    ${escapeHtml(m.course)} - ${escapeHtml(m.syllabusArea)}
+                    ${m.topic && m.topic !== 'All Topics' && m.topic !== '' ? ' &bull; ' + escapeHtml(m.topic) : ''}
                 </div>
                 ${topicChips ? `<div style="margin-top:6px; display:flex; flex-wrap:wrap; gap:4px;">${topicChips}</div>` : ''}
             </td>
-            <td style="padding:15px 10px;">${m.score} / ${m.maxScore} (<span style="color:${color}; font-weight:700;">${pct}%</span>)</td>
+            <td style="padding:15px 10px;">${escapeHtml(String(m.score ?? 0))} / ${escapeHtml(String(m.maxScore ?? 100))} (<span style="color:${color}; font-weight:700;">${pct}%</span>)</td>
             <td style="padding:15px 10px; text-align:right; min-width: 150px;">
-                <a href="#" style="color:var(--neon-blue); margin-right:8px; font-size:0.85rem; text-decoration:none;" onclick="event.preventDefault(); editMock('${m.id}')">Edit</a>
-                <a href="#" style="color:var(--neon-red); font-size:0.85rem; text-decoration:none;" onclick="event.preventDefault(); deleteMock('${m.id}')">Delete</a>
+                <a href="#" style="color:var(--neon-blue); margin-right:8px; font-size:0.85rem; text-decoration:none;" onclick="event.preventDefault(); editMock('${escapeHtml(m.id)}')">Edit</a>
+                <a href="#" style="color:var(--neon-red); font-size:0.85rem; text-decoration:none;" onclick="event.preventDefault(); deleteMock('${escapeHtml(m.id)}')">Delete</a>
             </td>
         `;
-        tr.querySelector('.mock-name-title').textContent = m.name;
-        tbody.appendChild(tr);
+        tr.querySelector('.mock-name-title').textContent = m.name || '';
+        frag.appendChild(tr);
     });
+    tbody.appendChild(frag);
 }
 
 // ==========================================
@@ -4546,10 +4806,11 @@ function checkAndAlertPastDueUpcomingMocks() {
 
     const today = new Date();
     today.setHours(0,0,0,0);
-    const mocks = AppState.upcomingMocks || [];
+    const mocks = (AppState.upcomingMocks || []).filter(m => !isHiddenMock(m));
     mocks.forEach(mock => {
         if (!mock.date) return;
-        const examDate = new Date(mock.date);
+        const examDate = parseLocalDate(mock.date);
+        if (!examDate) return;
         examDate.setHours(0,0,0,0);
         const diffDays = Math.ceil((examDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
         // Alert for today and overdue (within 14 days)
@@ -4574,7 +4835,7 @@ function renderUpcomingMocksInMocks() {
     const today = new Date();
     today.setHours(0,0,0,0);
 
-    const upcoming = (AppState.upcomingMocks || []).filter(m => m.course !== 'CSEB').sort((a, b) => new Date(a.date) - new Date(b.date));
+    const upcoming = (AppState.upcomingMocks || []).filter(m => !isHiddenMock(m)).sort((a, b) => new Date(a.date) - new Date(b.date));
 
     if (upcoming.length === 0) {
         container.innerHTML = `<div style="text-align:center; color:var(--text-muted); padding:20px 0; font-style:italic;">No upcoming mock exams scheduled.<br><button onclick="openAddUpcomingMockModal()" style="margin-top:12px; background:var(--neon-blue); color:#fff; border:none; border-radius:10px; padding:10px 22px; cursor:pointer; font-weight:700; touch-action:manipulation;">+ Schedule First Mock</button></div>`;
@@ -4583,7 +4844,8 @@ function renderUpcomingMocksInMocks() {
 
     container.innerHTML = '';
     upcoming.forEach(mock => {
-        const examDate = new Date(mock.date);
+        const examDate = parseLocalDate(mock.date);
+        if (!examDate) return;
         examDate.setHours(0,0,0,0);
         const diffDays = Math.ceil((examDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
@@ -4629,7 +4891,7 @@ function renderUpcomingMocksInPlanner() {
     const today = new Date();
     today.setHours(0,0,0,0);
 
-    const upcoming = (AppState.upcomingMocks || []).filter(m => m.course !== 'CSEB').sort((a, b) => new Date(a.date) - new Date(b.date));
+    const upcoming = (AppState.upcomingMocks || []).filter(m => !isHiddenMock(m)).sort((a, b) => new Date(a.date) - new Date(b.date));
 
     if (upcoming.length === 0) {
         container.innerHTML = `
@@ -4643,7 +4905,8 @@ function renderUpcomingMocksInPlanner() {
     }
 
     upcoming.forEach(mock => {
-        const examDate = new Date(mock.date);
+        const examDate = parseLocalDate(mock.date);
+        if (!examDate) return;
         examDate.setHours(0,0,0,0);
         const diffDays = Math.ceil((examDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
@@ -4709,8 +4972,8 @@ function openEditUpcomingMockModal(id) {
     document.getElementById('umModalTitle').textContent = 'Edit Upcoming Mock';
     document.getElementById('umNameInput').value = mock.name || '';
     document.getElementById('umCourseInput').value = mock.course || 'ACCA';
-    const d = new Date(mock.date);
-    document.getElementById('umDateInput').value = d.toISOString().split('T')[0];
+    const d = parseLocalDate(mock.date);
+    document.getElementById('umDateInput').value = d ? TimeUtils.getDateKey(d) : '';
     document.getElementById('umNotesInput').value = mock.notes || '';
     _populateUMAreaDropdown(mock.course || 'ACCA', mock.syllabusArea || '');
     modal.classList.add('active');
@@ -4756,10 +5019,8 @@ function saveUpcomingMock() {
     // Refresh all panels
     renderExams();
     renderUpcomingMocksInMocks();
-    if (document.getElementById('view-schedule')?.classList.contains('active')) {
-        if (document.getElementById('tabScheduleUpcomingMocks')?.classList.contains('active-tab')) {
-            renderUpcomingMocksInPlanner();
-        }
+    if (document.getElementById('view-schedule')?.classList.contains('active') && currentScheduleTab === 'upcomingmocks') {
+        renderUpcomingMocksInPlanner();
     }
 }
 
@@ -4769,7 +5030,7 @@ function deleteUpcomingMock(id) {
     saveData('upcomingMocks');
     renderExams();
     renderUpcomingMocksInMocks();
-    if (document.getElementById('view-schedule')?.classList.contains('active')) {
+    if (document.getElementById('view-schedule')?.classList.contains('active') && currentScheduleTab === 'upcomingmocks') {
         renderUpcomingMocksInPlanner();
     }
 }
@@ -4816,159 +5077,6 @@ window.addEventListener('storage', (event) => {
         }
     }
 });
-// ==========================================
-// REPORT ANALYZER
-// ==========================================
-
-const pdfDropZone = document.getElementById('pdfDropZone');
-const pdfFileInput = document.getElementById('pdfFileInput');
-const analyzerLoading = document.getElementById('analyzerLoading');
-const analyzerResults = document.getElementById('analyzerResults');
-
-if(pdfDropZone) {
-    pdfDropZone.addEventListener('click', () => pdfFileInput.click());
-    pdfDropZone.addEventListener('dragover', (e) => { e.preventDefault(); pdfDropZone.style.background = 'var(--glass-hover)'; });
-    pdfDropZone.addEventListener('dragleave', () => { pdfDropZone.style.background = 'transparent'; });
-    pdfDropZone.addEventListener('drop', (e) => {
-        e.preventDefault();
-        pdfDropZone.style.background = 'transparent';
-        if(e.dataTransfer.files && e.dataTransfer.files[0]) {
-            processPDF(e.dataTransfer.files[0]);
-        }
-    });
-    
-    pdfFileInput.addEventListener('change', (e) => {
-        if(e.target.files && e.target.files[0]) {
-            processPDF(e.target.files[0]);
-        }
-    });
-}
-
-async function processPDF(file) {
-    if(file.type !== 'application/pdf') {
-        alert("Please upload a valid PDF file.");
-        return;
-    }
-    
-    if (pdfDropZone) pdfDropZone.style.display = 'none';
-    if (analyzerLoading) analyzerLoading.style.display = 'block';
-    if (analyzerResults) analyzerResults.style.display = 'none';
-    
-    try {
-        // Load pdf.js from unpkg if not already loaded
-        if (!window.pdfjsLib) {
-            await new Promise((resolve, reject) => {
-                const script = document.createElement('script');
-                script.src = 'https://unpkg.com/pdfjs-dist@2.16.105/build/pdf.min.js';
-                script.onload = resolve;
-                script.onerror = () => {
-                    // Fallback to cdnjs
-                    const script2 = document.createElement('script');
-                    script2.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js';
-                    script2.onload = resolve;
-                    script2.onerror = reject;
-                    document.head.appendChild(script2);
-                };
-                document.head.appendChild(script);
-            });
-        }
-
-        const pdfjsLib = window['pdfjs-dist/build/pdf'] || window.pdfjsLib;
-        if (!pdfjsLib) throw new Error('pdf.js library could not be loaded.');
-
-        // Use fake worker to avoid CORS issues with worker scripts
-        pdfjsLib.GlobalWorkerOptions.workerSrc = '';
-        
-        const arrayBuffer = await file.arrayBuffer();
-        const loadingTask = pdfjsLib.getDocument({ 
-            data: new Uint8Array(arrayBuffer),
-            disableWorker: true
-        });
-        const pdf = await loadingTask.promise;
-        
-        let fullText = "";
-        for (let i = 1; i <= pdf.numPages; i++) {
-            const page = await pdf.getPage(i);
-            const textContent = await page.getTextContent();
-            const pageText = textContent.items.map(item => item.str).join(" ");
-            fullText += pageText + " ";
-        }
-        
-        if (!fullText.trim()) {
-            throw new Error('No text could be extracted from this PDF.');
-        }
-        
-        analyzeReportText(fullText);
-    } catch (error) {
-        console.error("PDF Parsing Error:", error);
-        if (pdfDropZone) pdfDropZone.style.display = 'block';
-        if (typeof analyzerLoading !== 'undefined' && analyzerLoading) analyzerLoading.style.display = 'none';
-        alert("Could not read the PDF. Error: " + (error.message || error));
-    }
-}
-
-
-function analyzeReportText(text) {
-    let totalHours = 0;
-    let attendance = 0;
-    
-    const hoursMatch1 = text.match(/Total\s*Lifetime\s*Study\s*Hours:?\s*([\d\.]+)\s*h/i);
-    const hoursMatch2 = text.match(/Total\s*Hours\s*this\s*Month:?\s*([\d\.]+)\s*h/i);
-    if(hoursMatch1) totalHours = parseFloat(hoursMatch1[1]);
-    else if(hoursMatch2) totalHours = parseFloat(hoursMatch2[1]);
-    
-    const attMatch = text.match(/Attendance\s*Percentage:?\s*(\d+)%/i);
-    if(attMatch) attendance = parseInt(attMatch[1], 10);
-    
-    const aHoursEl = document.getElementById('analyzerHours'); if(aHoursEl) aHoursEl.textContent = totalHours > 0 ? `${totalHours}h` : 'N/A';
-    const aAttEl = document.getElementById('analyzerAttendance'); if(aAttEl) aAttEl.textContent = attendance > 0 ? `${attendance}%` : 'N/A';
-    
-    const suggestions = [];
-    
-    if(totalHours === 0 && attendance === 0) {
-        suggestions.push("<li>We couldn't detect enough data in this report. Make sure you are uploading a valid Study or Monthly report exported from the app.</li>");
-    } else {
-        if(totalHours < 10) {
-            suggestions.push("<li><strong>Increase Study Volume:</strong> Your total hours are quite low. Try using the Pomodoro Focus timer to commit to at least 2 solid hours a day.</li>");
-        } else if(totalHours > 50) {
-            suggestions.push("<li><strong>Great Dedication:</strong> You have logged a massive amount of study hours! Make sure you are also taking breaks to avoid burnout.</li>");
-        } else {
-            suggestions.push("<li><strong>Consistent Effort:</strong> You are maintaining a steady pace. Look into your individual Subject targets to see if any specific area needs more focus.</li>");
-        }
-        
-        if(attendance > 0) {
-            if(attendance < 75) {
-                suggestions.push("<li><strong>Improve Attendance:</strong> Your attendance is below 75%. Falling behind in classes can make studying much harder. Try to minimize leaves.</li>");
-            } else if(attendance >= 90) {
-                suggestions.push("<li><strong>Excellent Attendance:</strong> You have a fantastic attendance record! This builds a strong foundation for your exams.</li>");
-            } else {
-                suggestions.push("<li><strong>Stable Attendance:</strong> Your attendance is solid. Keep showing up to class!</li>");
-            }
-        }
-        
-        suggestions.push("<li><strong>Action Item:</strong> Review the subjects with the lowest progress in your Dashboard and dedicate your next study session entirely to them.</li>");
-    }
-    
-    const aSugEl = document.getElementById('analyzerSuggestions'); if(aSugEl) aSugEl.innerHTML = suggestions.join('');
-    
-    if (typeof analyzerLoading !== 'undefined' && analyzerLoading) analyzerLoading.style.display = 'none';
-    if (typeof analyzerResults !== 'undefined' && analyzerResults) analyzerResults.style.display = 'block';
-    
-    if(!document.getElementById('resetAnalyzerBtn')) {
-        const resetBtn = document.createElement('button');
-        resetBtn.id = 'resetAnalyzerBtn';
-        resetBtn.className = 'btn btn-outline';
-        resetBtn.style.marginTop = '20px';
-        resetBtn.style.width = '100%';
-        resetBtn.textContent = 'Analyze Another Report';
-        resetBtn.onclick = () => {
-            if (typeof analyzerResults !== 'undefined' && analyzerResults) analyzerResults.style.display = 'none';
-            if (typeof pdfDropZone !== 'undefined' && pdfDropZone) pdfDropZone.style.display = 'block';
-        };
-        if (typeof analyzerResults !== 'undefined' && analyzerResults) analyzerResults.appendChild(resetBtn);
-    }
-}
-
 // ==========================================
 // NOTIFICATIONS SYSTEM
 // ==========================================
@@ -5091,7 +5199,7 @@ function createResultCard(type, title, subtitle, meta, details, color) {
             ${typeBadge}
         </div>
         <div class="search-title" style="color: var(--text-main); font-weight: 600; font-size: 1.1rem; margin-bottom: 6px;"></div>
-        <div style="color: ${color}; font-weight: 500; font-size: 0.9rem;">${subtitle}</div>
+        <div style="color: ${color}; font-weight: 500; font-size: 0.9rem;">${escapeHtml(subtitle)}</div>
         <div class="search-desc" style="color: var(--text-muted); font-size: 0.9rem; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.05);"></div>
     `;
 
@@ -5156,6 +5264,7 @@ function renderSearchResults(query) {
         const targetDateKey = `${y}-${m}-${d}`;
         
         const daySessions = AppState.sessions.filter(s => {
+            if (isHiddenSession(s)) return false;
             const raw = s.startTime || s.date;
             if (!raw) return false;
             const dObj = new Date(raw);
@@ -5177,11 +5286,12 @@ function renderSearchResults(query) {
         const durM = Math.floor((totalDur % 3600) / 60);
 
         const overviewHeader = document.createElement('div');
-        overviewHeader.style.cssText = 'background: var(--card-bg); border-radius: 12px; padding: 20px; border: 1px solid var(--neon-blue); margin-bottom: 20px; box-shadow: 0 4px 20px rgba(10, 132, 255, 0.1);';
+        overviewHeader.style.cssText = 'background: var(--glass-bg); border-radius: 12px; padding: 20px; border: 1px solid var(--neon-blue); margin-bottom: 20px; box-shadow: 0 4px 20px rgba(10, 132, 255, 0.1);';
         
-        // Handle invalid dates nicely
+        // Handle invalid dates nicely in local timezone
         let displayDate = targetDateKey;
-        try { displayDate = new Date(targetDateKey).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }); } catch (e) {}
+        const parsedTarget = parseLocalDate(targetDateKey);
+        if (parsedTarget) displayDate = parsedTarget.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
         overviewHeader.innerHTML = `
             <h2 style="margin-top: 0; color: var(--text-main); display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--glass-border); padding-bottom: 15px; margin-bottom: 15px;">
@@ -5257,7 +5367,7 @@ function renderSearchResults(query) {
     
     // ---- Live Class filter mode: group by subject → chapter ----
     if (currentSearchFilter === 'live-class') {
-        const liveSessions = AppState.sessions.filter(s => isLiveClass(s.notes));
+        const liveSessions = AppState.sessions.filter(s => !isHiddenSession(s) && isLiveClass(s.notes));
 
         if (liveSessions.length === 0) {
             container.innerHTML = '<div style="color: var(--text-muted); padding: 20px; text-align: center;">No live class sessions found. Add <b>(live class)</b> in the notes of a session to track it here.</div>';
@@ -5468,6 +5578,7 @@ function renderSearchResults(query) {
     // 1. Search Sessions
     if (currentSearchFilter === 'all' || currentSearchFilter === 'sessions') {
         AppState.sessions.forEach(s => {
+            if (isHiddenSession(s)) return;
             // Skip live-class sessions in regular search (they have their own filter)
             if (isLiveClass(s.notes) && currentSearchFilter !== 'sessions') return;
             const subj = getSubjectById(s.subjectId);
@@ -5490,6 +5601,7 @@ function renderSearchResults(query) {
     // 2. Search Mocks
     if (currentSearchFilter === 'all' || currentSearchFilter === 'mocks') {
         AppState.mockTests.forEach(m => {
+            if (isHiddenMock(m)) return;
             if (matchesSearch(m.name, m.notes)) {
                 allResults.push({
                     type: 'mock',
@@ -5504,6 +5616,7 @@ function renderSearchResults(query) {
     if (currentSearchFilter === 'all' || currentSearchFilter === 'practice') {
         if(Array.isArray(AppState.questionPractice)) {
             AppState.questionPractice.forEach(p => {
+                if (isHiddenPractice(p)) return;
                 if(matchesSearch(p.course, p.syllabusArea, p.topic, p.notes)) {
                     allResults.push({
                         type: 'practice',
@@ -5596,7 +5709,7 @@ document.addEventListener('DOMContentLoaded', () => {
         item.addEventListener('click', () => {
             const target = item.getAttribute('data-target');
             if (target === 'view-notifications') renderNotifications();
-            if (target === 'view-search') renderSearchResults(document.getElementById('searchInput').value);
+            if (target === 'view-search') renderSearchResults(document.getElementById('searchInput')?.value || '');
         });
     });
 });
@@ -5644,8 +5757,10 @@ function processNewUpdate(updateInfo) {
 
     // Prevent downgrades by comparing semantic versions
     const compareVersions = (v1, v2) => {
-        const c1 = v1.replace('v', '').split('-')[0].split('.').map(Number);
-        const c2 = v2.replace('v', '').split('-')[0].split('.').map(Number);
+        v1 = String(v1 || '0.0.0');
+        v2 = String(v2 || '0.0.0');
+        const c1 = v1.replace(/^v/i, '').split('-')[0].split('.').map(Number);
+        const c2 = v2.replace(/^v/i, '').split('-')[0].split('.').map(Number);
         for(let i=0; i<Math.max(c1.length, c2.length); i++) {
             if ((c1[i] || 0) > (c2[i] || 0)) return 1;
             if ((c1[i] || 0) < (c2[i] || 0)) return -1;
@@ -5759,32 +5874,12 @@ window.checkForUpdates = function(btnEl) {
                 btnEl.style.background = 'transparent';
                 btnEl.style.color = 'var(--neon-blue)';
                 btnEl.style.borderColor = 'var(--neon-blue)';
+                addNotification('Update Check Failed', 'Could not reach the update server. Check your connection.', 'error');
             }
-            addNotification('Update Check Failed', 'Could not reach the update server. Check your connection.', 'error');
         });
 };
 
 document.addEventListener('DOMContentLoaded', () => {
-    const devBtn = document.getElementById('devTriggerUpdateBtn');
-    if (devBtn) {
-        devBtn.addEventListener('click', () => {
-            const newVersion = 'v1.1.' + Math.floor(Math.random() * 100);
-            processNewUpdate({
-                version: newVersion,
-                build: '2026.06.07-alpha',
-                date: new Date().toLocaleDateString(),
-                features: [
-                    '⭐ Global Search Engine indexing Sessions, Mocks, and Subjects',
-                    '🎨 Premium Glassmorphism UI enhancements',
-                    '🔔 Advanced Notification Center with Color Coding',
-                    '🚀 Core performance optimizations'
-                ]
-            });
-            alert('System Update Triggered! Check the sidebar for the new Software Update tab.');
-        });
-    }
-
-
     const backupBtn = document.getElementById('btnBackupData');
     if (backupBtn) {
         backupBtn.addEventListener('click', () => {
@@ -5862,7 +5957,7 @@ function renderPracticeHistory() {
     const areaFilter = document.getElementById('practiceAreaInput')?.value;
     const topicFilter = document.getElementById('practiceTopicInput')?.value;
 
-    let filteredPractice = AppState.questionPractice;
+    let filteredPractice = AppState.questionPractice.filter(p => !isHiddenPractice(p));
     if (courseFilter && courseFilter !== '') filteredPractice = filteredPractice.filter(p => p.course === courseFilter);
     if (areaFilter && areaFilter !== '') filteredPractice = filteredPractice.filter(p => p.syllabusArea === areaFilter);
     if (topicFilter && topicFilter !== '') filteredPractice = filteredPractice.filter(p => p.topic === topicFilter);
@@ -5873,31 +5968,34 @@ function renderPracticeHistory() {
         return;
     }
     
+    const frag = document.createDocumentFragment();
     sorted.forEach(m => {
-        const pct = Math.round((m.correct / m.attempted) * 100) || 0;
+        const pct = Math.round((m.correct / (m.attempted || 1)) * 100) || 0;
         let color = 'var(--neon-green)';
         if(pct < 50) color = 'var(--neon-red)';
         else if(pct < 75) color = 'var(--neon-gold)';
-        
+        const pd = parseLocalDate(m.date);
+        const pDateStr = pd ? pd.toLocaleDateString() : escapeHtml(m.date || '-');
         const tr = document.createElement('tr');
         tr.style.borderBottom = '1px solid var(--glass-border)';
         tr.innerHTML = `
-            <td style="padding:15px 10px;">${(function(){var d=new Date(m.date);return !isNaN(d.getTime())?d.toLocaleDateString():(m.date||"-");})()}</td>
+            <td style="padding:15px 10px;">${pDateStr}</td>
             <td class="mock-name" style="padding:15px 10px;">
-                <div style="font-weight:600">${m.syllabusArea || 'General'}</div>
-                <div style="font-size:0.8rem; color:var(--text-muted);">${m.course} ${m.topic ? '• '+m.topic : ''}</div>
+                <div style="font-weight:600">${escapeHtml(m.syllabusArea || 'General')}</div>
+                <div style="font-size:0.8rem; color:var(--text-muted);">${escapeHtml(m.course)} ${m.topic ? '• ' + escapeHtml(m.topic) : ''}</div>
             </td>
             <td style="padding:15px 10px;">
                 <div style="font-weight:bold; color:${color}">${pct}%</div>
-                <div style="font-size:0.8rem; color:var(--text-muted);">${m.correct}/${m.attempted}</div>
+                <div style="font-size:0.8rem; color:var(--text-muted);">${escapeHtml(String(m.correct ?? 0))}/${escapeHtml(String(m.attempted ?? 0))}</div>
             </td>
             <td style="padding:15px 10px; text-align:right; min-width: 100px;">
-                <a href="#" style="color:var(--neon-blue); margin-right:10px; font-size:0.85rem; text-decoration:none;" onclick="event.preventDefault(); editPractice('${m.id}')">Edit</a>
-                <a href="#" style="color:var(--neon-red); font-size:0.85rem; text-decoration:none;" onclick="event.preventDefault(); deletePractice('${m.id}')">Delete</a>
+                <a href="#" style="color:var(--neon-blue); margin-right:10px; font-size:0.85rem; text-decoration:none;" onclick="event.preventDefault(); editPractice('${escapeHtml(m.id)}')">Edit</a>
+                <a href="#" style="color:var(--neon-red); font-size:0.85rem; text-decoration:none;" onclick="event.preventDefault(); deletePractice('${escapeHtml(m.id)}')">Delete</a>
             </td>
         `;
-        tbody.appendChild(tr);
+        frag.appendChild(tr);
     });
+    tbody.appendChild(frag);
 }
 
 // ==========================================
@@ -5927,7 +6025,7 @@ window.addMockTopicTag = function() {
     const chip = document.createElement('span');
     chip.style.cssText = 'display:inline-flex; align-items:center; gap:5px; background:rgba(41,151,255,0.15); color:var(--neon-blue); border:1px solid rgba(41,151,255,0.35); padding:4px 10px; border-radius:20px; font-size:0.78rem; font-weight:600;';
     chip.dataset.topic = val;
-    chip.innerHTML = `${escapeHtml(val)} <button type="button" onclick="removeMockTopicTag('${val.replace(/'/g,'\\\'')}')" style="background:none;border:none;color:var(--neon-red);cursor:pointer;font-size:1rem;line-height:1;padding:0;">×</button>`;
+    chip.innerHTML = `${escapeHtml(val)} <button type="button" onclick="removeMockTopicTag(${escapeHtml(JSON.stringify(val))})" style="background:none;border:none;color:var(--neon-red);cursor:pointer;font-size:1rem;line-height:1;padding:0;">×</button>`;
     container.appendChild(chip);
 };
 
@@ -5949,17 +6047,7 @@ window.removeMockTopicTag = function(val) {
 
 
 window.deleteAttendance = function(id) {
-    if (!confirm("Are you sure you want to delete this session?")) return;
-    const session = AppState.sessions.find(s => s.id === id);
-    if (!session) return;
-    const rawDate = session.startTime || session.date;
-    const dateKey = rawDate ? TimeUtils.getDateKey(new Date(rawDate)) : null;
-    AppState.sessions = AppState.sessions.filter(s => s.id !== id);
-    saveData('sessions');
-    debouncedRenderOverview();
-    debouncedRenderAttendance();
-    debouncedRenderAnalytics();
-    if (dateKey) renderDayReport(dateKey);
+    window.deleteSession(id);
 };
 
 window.editAttendance = function(id) {
@@ -5974,7 +6062,7 @@ window.editAttendance = function(id) {
     
     const subjectSelect = document.getElementById('editAttendanceSubject');
     subjectSelect.innerHTML = '';
-    const allowedSubjects = AppState.subjects.filter(s => s && !isCsebSubject(s));
+    const allowedSubjects = AppState.subjects.filter(s => s && !isHiddenSubject(s));
     allowedSubjects.forEach(subj => {
         const opt = document.createElement('option');
         opt.value = subj.id;
@@ -6075,6 +6163,8 @@ window.saveEditAttendance = function() {
     const session = AppState.sessions.find(s => s.id === id);
     if (!session) return;
     if (!date || !subj) return alert("Date and subject are required.");
+    const oldRawDate = session.startTime || session.date;
+    const oldDateKey = oldRawDate ? TimeUtils.getDateKey(new Date(oldRawDate)) : null;
     
     const durSecs = (h * 3600) + (m * 60);
     if (durSecs <= 0) return alert("Duration must be > 0");
@@ -6123,11 +6213,19 @@ window.saveEditAttendance = function() {
     session.startTime = sessionStart.toISOString();
     session.endTime = sessionEnd.toISOString();
     session.subjectId = subj;
-    session.notes = notes;
-    session.type = type;
     session.duration = durSecs;
     
+    AppState.attendance[date] = 'present';
+    if (oldDateKey && oldDateKey !== date) {
+        const hasOtherOnOld = AppState.sessions.some(s => {
+            if (isHiddenSession(s)) return false;
+            const rd = s.startTime || s.date;
+            return rd && TimeUtils.getDateKey(new Date(rd)) === oldDateKey;
+        });
+        if (!hasOtherOnOld) delete AppState.attendance[oldDateKey];
+    }
     saveData('sessions');
+    saveData('attendance');
     document.getElementById('editAttendanceModal').classList.remove('active');
     debouncedRenderOverview();
     debouncedRenderAttendance();
@@ -6220,6 +6318,7 @@ let focusState = 'stopped'; // stopped, running, paused
 let focusSecondsRemaining = 25 * 60;
 let focusStopwatchSeconds = 0;
 let focusLastTick = 0;
+let focusStartedDuration = 25 * 60;
 
 function initFocusMode() {
     const startBtn = document.getElementById('focusStartBtn');
@@ -6250,6 +6349,7 @@ function initFocusMode() {
             focusSecondsRemaining = savedState.focusSecondsRemaining ?? (25 * 60);
             focusStopwatchSeconds = savedState.focusStopwatchSeconds || 0;
             focusLastTick = savedState.focusLastTick || 0;
+            focusStartedDuration = savedState.focusStartedDuration ?? (25 * 60);
         }
     } catch (e) {
         console.error('Error loading focus timer state:', e);
@@ -6294,44 +6394,53 @@ function initFocusMode() {
         }
     }
 
+    function getClampedPomodoroMins() {
+        const parsed = parseInt(durationInput?.value, 10);
+        if (isNaN(parsed) || parsed < 1) return 25;
+        return Math.min(720, parsed);
+    }
+
     function persistFocusState() {
-        localStorage.setItem('focus_timer_state', JSON.stringify({ focusMode, focusState, focusSecondsRemaining, focusStopwatchSeconds, focusLastTick }));
+        localStorage.setItem('focus_timer_state', JSON.stringify({ focusMode, focusState, focusSecondsRemaining, focusStopwatchSeconds, focusLastTick, focusStartedDuration }));
+    }
+
+    function applyModeUi(mode) {
+        [modePomodoroBtn, modeShortBreakBtn, modeLongBreakBtn, modeStopwatchBtn].forEach(b => {
+            if (b) b.classList.remove('active');
+        });
+        const pomConfig = document.getElementById('pomodoroConfigContainer');
+        if (mode === 'pomodoro') {
+            if (modePomodoroBtn) modePomodoroBtn.classList.add('active');
+            if (pomConfig) pomConfig.style.display = 'inline-block';
+            if (noLimitInfoBanner) noLimitInfoBanner.style.display = 'none';
+        } else if (mode === 'stopwatch') {
+            if (modeStopwatchBtn) modeStopwatchBtn.classList.add('active');
+            if (pomConfig) pomConfig.style.display = 'none';
+            if (noLimitInfoBanner) noLimitInfoBanner.style.display = 'block';
+        } else {
+            if (pomConfig) pomConfig.style.display = 'none';
+            if (noLimitInfoBanner) noLimitInfoBanner.style.display = 'none';
+            if (mode === 'shortBreak' && modeShortBreakBtn) modeShortBreakBtn.classList.add('active');
+            if (mode === 'longBreak' && modeLongBreakBtn) modeLongBreakBtn.classList.add('active');
+        }
     }
 
     function setMode(mode) {
         if (focusState !== 'stopped') resetTimer();
         focusMode = mode;
-        
-        [modePomodoroBtn, modeShortBreakBtn, modeLongBreakBtn, modeStopwatchBtn].forEach(b => {
-            if (b) b.classList.remove('active');
-        });
-        
+        applyModeUi(mode);
         if (mode === 'pomodoro') {
-            if (modePomodoroBtn) modePomodoroBtn.classList.add('active');
-            const pomConfig = document.getElementById('pomodoroConfigContainer');
-            if (pomConfig) pomConfig.style.display = 'inline-block';
-            if (noLimitInfoBanner) noLimitInfoBanner.style.display = 'none';
-            let mins = parseInt(durationInput?.value, 10) || 25;
-            focusSecondsRemaining = mins * 60;
+            focusSecondsRemaining = getClampedPomodoroMins() * 60;
+            focusStartedDuration = focusSecondsRemaining;
         } else if (mode === 'stopwatch') {
-            if (modeStopwatchBtn) modeStopwatchBtn.classList.add('active');
-            const pomConfig = document.getElementById('pomodoroConfigContainer');
-            if (pomConfig) pomConfig.style.display = 'none';
-            if (noLimitInfoBanner) noLimitInfoBanner.style.display = 'block';
             focusStopwatchSeconds = 0;
-        } else {
-            const pomConfig = document.getElementById('pomodoroConfigContainer');
-            if (pomConfig) pomConfig.style.display = 'none';
-            if (noLimitInfoBanner) noLimitInfoBanner.style.display = 'none';
-            if (mode === 'shortBreak') {
-                if (modeShortBreakBtn) modeShortBreakBtn.classList.add('active');
-                focusSecondsRemaining = 5 * 60;
-            } else if (mode === 'longBreak') {
-                if (modeLongBreakBtn) modeLongBreakBtn.classList.add('active');
-                focusSecondsRemaining = 15 * 60;
-            }
+        } else if (mode === 'shortBreak') {
+            focusSecondsRemaining = 5 * 60;
+            focusStartedDuration = focusSecondsRemaining;
+        } else if (mode === 'longBreak') {
+            focusSecondsRemaining = 15 * 60;
+            focusStartedDuration = focusSecondsRemaining;
         }
-        
         if (finishLogBtn) finishLogBtn.style.display = 'none';
         if (logContainer) logContainer.style.display = 'none';
         updateDisplay();
@@ -6341,8 +6450,10 @@ function initFocusMode() {
     if (durationInput) {
         durationInput.addEventListener('change', () => {
             if (focusMode === 'pomodoro' && focusState === 'stopped') {
-                let mins = parseInt(durationInput.value, 10) || 25;
+                const mins = getClampedPomodoroMins();
+                if (durationInput) durationInput.value = mins;
                 focusSecondsRemaining = mins * 60;
+                focusStartedDuration = focusSecondsRemaining;
                 updateDisplay();
                 persistFocusState();
             }
@@ -6358,18 +6469,8 @@ function initFocusMode() {
     if (modeLongBreakBtn) modeLongBreakBtn.addEventListener('click', () => setMode('longBreak'));
     if (modeStopwatchBtn) modeStopwatchBtn.addEventListener('click', () => setMode('stopwatch'));
 
-    function startTimer() {
-        if (focusState === 'running') return;
-        if (focusMode !== 'stopwatch' && focusSecondsRemaining <= 0) return;
-        
-        focusState = 'running';
-        startBtn.style.display = 'none';
-        pauseBtn.style.display = 'inline-block';
-        if (finishLogBtn) finishLogBtn.style.display = 'inline-block';
-        if (logContainer) logContainer.style.display = 'none';
-        
-        focusLastTick = Date.now();
-        persistFocusState();
+    function startFocusInterval() {
+        clearInterval(focusTimerInterval);
         focusTimerInterval = setInterval(() => {
             const now = Date.now();
             const diff = Math.floor((now - focusLastTick) / 1000);
@@ -6402,6 +6503,22 @@ function initFocusMode() {
                 }
             }
         }, 500);
+    }
+
+    function startTimer() {
+        if (focusState === 'running') return;
+        if (focusMode !== 'stopwatch' && focusSecondsRemaining <= 0) return;
+        if (focusState === 'stopped' && focusMode !== 'stopwatch') {
+            focusStartedDuration = focusSecondsRemaining;
+        }
+        focusState = 'running';
+        startBtn.style.display = 'none';
+        pauseBtn.style.display = 'inline-block';
+        if (finishLogBtn) finishLogBtn.style.display = 'inline-block';
+        if (logContainer) logContainer.style.display = 'none';
+        focusLastTick = Date.now();
+        persistFocusState();
+        startFocusInterval();
     }
 
     function pauseTimer() {
@@ -6452,7 +6569,7 @@ function initFocusMode() {
             if (focusMode === 'stopwatch') {
                 elapsed = focusStopwatchSeconds;
             } else {
-                const totalDur = (parseInt(durationInput?.value, 10) || 25) * 60;
+                const totalDur = focusStartedDuration > 0 ? focusStartedDuration : (getClampedPomodoroMins() * 60);
                 elapsed = Math.max(0, totalDur - focusSecondsRemaining);
             }
             if (elapsed < 10) {
@@ -6469,7 +6586,7 @@ function initFocusMode() {
         
         let totalSecs = elapsedSecsOverride !== undefined 
             ? elapsedSecsOverride 
-            : (focusMode === 'stopwatch' ? focusStopwatchSeconds : (parseInt(durationInput?.value, 10) || 25) * 60);
+            : (focusMode === 'stopwatch' ? focusStopwatchSeconds : (focusStartedDuration > 0 ? focusStartedDuration : getClampedPomodoroMins() * 60));
         
         let mins = Math.max(1, Math.round(totalSecs / 60));
         let hrs = Math.floor(mins / 60);
@@ -6490,6 +6607,15 @@ function initFocusMode() {
                 document.getElementById('logDateInput').value = TimeUtils.getDateKey(new Date());
                 document.getElementById('logHoursInput').value = hrs;
                 document.getElementById('logMinutesInput').value = remMins;
+                window._completingScheduleId = null;
+                window._selectedLogTopics = [];
+                if (typeof renderLogTopicChips === 'function') renderLogTopicChips();
+                const _resetVal = (id) => { const el = document.getElementById(id); if (el) el.value = ''; };
+                _resetVal('logLinkInput');
+                _resetVal('logClassLinkInput');
+                _resetVal('logPlatformInput');
+                _resetVal('logTopicDropdown');
+                document.querySelectorAll('.log-qp-checkbox').forEach(cb => { cb.checked = false; });
                 document.getElementById('logNotesInput').value = focusMode === 'stopwatch' ? 'Open Study Session (No Limit)' : 'Pomodoro Session';
                 
                 // Auto calculate end time = now, start time = now - duration
@@ -6541,8 +6667,54 @@ function initFocusMode() {
     pauseBtn.addEventListener('click', pauseTimer);
     resetBtn.addEventListener('click', resetTimer);
 
+    window._showFocusLogOptions = showLogOptions;
+
     if (savedState && savedState.focusMode) {
-        setMode(savedState.focusMode);
+        focusMode = savedState.focusMode;
+        applyModeUi(focusMode);
+        if (focusState === 'running') {
+            const elapsed = focusLastTick > 0 ? Math.max(0, Math.floor((Date.now() - focusLastTick) / 1000)) : 0;
+            if (focusMode === 'stopwatch') {
+                focusStopwatchSeconds += elapsed;
+                focusLastTick = Date.now();
+                startBtn.style.display = 'none';
+                pauseBtn.style.display = 'inline-block';
+                if (finishLogBtn) finishLogBtn.style.display = 'inline-block';
+                updateDisplay();
+                persistFocusState();
+                startFocusInterval();
+            } else {
+                focusSecondsRemaining = Math.max(0, focusSecondsRemaining - elapsed);
+                if (focusSecondsRemaining <= 0) {
+                    focusState = 'stopped';
+                    startBtn.style.display = 'inline-block';
+                    pauseBtn.style.display = 'none';
+                    if (finishLogBtn) finishLogBtn.style.display = 'none';
+                    updateDisplay();
+                    showLogOptions(focusStartedDuration);
+                    persistFocusState();
+                } else {
+                    focusLastTick = Date.now();
+                    startBtn.style.display = 'none';
+                    pauseBtn.style.display = 'inline-block';
+                    if (finishLogBtn) finishLogBtn.style.display = 'inline-block';
+                    updateDisplay();
+                    persistFocusState();
+                    startFocusInterval();
+                }
+            }
+        } else if (focusState === 'paused') {
+            startBtn.style.display = 'inline-block';
+            pauseBtn.style.display = 'none';
+            const showFin = focusMode === 'stopwatch' ? focusStopwatchSeconds > 0 : focusSecondsRemaining < focusStartedDuration;
+            if (finishLogBtn) finishLogBtn.style.display = showFin ? 'inline-block' : 'none';
+            updateDisplay();
+        } else {
+            startBtn.style.display = 'inline-block';
+            pauseBtn.style.display = 'none';
+            if (finishLogBtn) finishLogBtn.style.display = 'none';
+            updateDisplay();
+        }
     } else {
         setMode('pomodoro');
     }
@@ -6558,6 +6730,8 @@ function initSchedule() {
     document.getElementById('tabScheduleUpcoming').addEventListener('click', () => setScheduleTab('upcoming'));
     document.getElementById('tabSchedulePast').addEventListener('click', () => setScheduleTab('past'));
     document.getElementById('tabScheduleRevision').addEventListener('click', () => setScheduleTab('revision'));
+    const ttTab = document.getElementById('tabScheduleTimetable');
+    if (ttTab) ttTab.addEventListener('click', () => setScheduleTab('timetable'));
     
     const umTab = document.getElementById('tabScheduleUpcomingMocks');
     if (umTab) {
@@ -6655,7 +6829,7 @@ function updateScheduleExamAlert() {
 }
 
 function addCustomTopicToSyllabus(subjId, topicName) {
-    const subj = AppState.subjects.find(s => s.id === subjId);
+    const subj = getSubjectById(subjId);
     if (!subj) return;
     
     const currentViewCourse = subj.course || 'ACCA';
@@ -6689,7 +6863,7 @@ function addCustomTopicToSyllabus(subjId, topicName) {
 function populateScheduleSubjects(course) {
     const select = document.getElementById('scheduleSubjectInput');
     select.innerHTML = '';
-    const filtered = AppState.subjects.filter(s => s && !isCsebSubject(s));
+    const filtered = AppState.subjects.filter(s => s && !isHiddenSubject(s));
     filtered.forEach(s => {
         const opt = document.createElement('option');
         opt.value = s.id;
@@ -6748,7 +6922,7 @@ function populateScheduleTopics(subjId) {
     if (!dropdown) return;
     dropdown.innerHTML = '<option value="">-- Add a Topic (Optional) --</option>';
 
-    const subj = AppState.subjects.find(s => s.id === subjId);
+    const subj = getSubjectById(subjId);
     if (!subj) return;
 
     let syllabusTopics = null;
@@ -6778,7 +6952,7 @@ function populateScheduleTopics(subjId) {
 
 function setScheduleTab(tab) {
     currentScheduleTab = tab;
-    const allTabIds = ['tabScheduleToday', 'tabScheduleUpcoming', 'tabSchedulePast', 'tabScheduleRevision', 'tabScheduleUpcomingMocks'];
+    const allTabIds = ['tabScheduleToday', 'tabScheduleUpcoming', 'tabSchedulePast', 'tabScheduleRevision', 'tabScheduleTimetable', 'tabScheduleUpcomingMocks'];
     allTabIds.forEach(id => {
         const el = document.getElementById(id);
         if (!el) return;
@@ -6798,6 +6972,8 @@ function setScheduleTab(tab) {
     });
     if (tab === 'upcomingmocks') {
         renderUpcomingMocksInPlanner();
+    } else if (tab === 'timetable') {
+        renderAaClassTimetable();
     } else {
         renderScheduleList();
     }
@@ -7056,22 +7232,37 @@ window.completeScheduleItem = function(id) {
     // Auto-fill logSessionModal instead of silently logging
     document.getElementById('logDateInput').value = item.date;
     
-    const start = new Date(`${item.date}T${item.startTime || '00:00'}:00`);
-    let end = new Date(`${item.date}T${item.endTime || '01:00'}:00`);
-    if (end < start) end.setDate(end.getDate() + 1); // overnight
-    const diffMins = Math.round((end - start) / 60000);
-    
-    document.getElementById('logHoursInput').value = Math.floor(diffMins / 60);
-    document.getElementById('logMinutesInput').value = diffMins % 60;
-    
-    document.getElementById('logStartTimeInput').value = item.startTime || '00:00';
-    document.getElementById('logEndTimeInput').value = item.endTime || '01:00';
+    const logTypeEl = document.getElementById('logTypeInput');
+    const classPlatSec = document.getElementById('classPlatformSection');
+    if (item.isCatchup) {
+        document.getElementById('logHoursInput').value = 2;
+        document.getElementById('logMinutesInput').value = 0;
+        document.getElementById('logStartTimeInput').value = '';
+        document.getElementById('logEndTimeInput').value = '';
+        if (logTypeEl) logTypeEl.value = 'revision';
+        if (classPlatSec) classPlatSec.style.display = 'none';
+    } else {
+        const start = new Date(`${item.date}T${item.startTime || '00:00'}:00`);
+        let end = new Date(`${item.date}T${item.endTime || '01:00'}:00`);
+        if (end <= start) end.setDate(end.getDate() + 1); // overnight
+        const diffMins = Math.round((end - start) / 60000);
+        document.getElementById('logHoursInput').value = Math.floor(diffMins / 60);
+        document.getElementById('logMinutesInput').value = diffMins % 60;
+        document.getElementById('logStartTimeInput').value = item.startTime || '00:00';
+        document.getElementById('logEndTimeInput').value = item.endTime || '01:00';
+        if (logTypeEl) logTypeEl.value = item.type || 'study';
+        if (classPlatSec) classPlatSec.style.display = (item.type === 'class' || item.type === 'pending_topic') ? 'block' : 'none';
+    }
     
     const courseInput = document.getElementById('logCourseInput');
     courseInput.value = item.course || 'ACCA';
     populateLogSubjects(item.course || 'ACCA');
-    document.getElementById('logSubjectInput').value = item.subjectId;
-    populateLogTopics(item.subjectId);
+    const fallbackAa = getAaSubject();
+    const resolvedSubjId = (item.subjectId && !isHiddenSubject(getSubjectById(item.subjectId))) ? item.subjectId : (fallbackAa ? fallbackAa.id : '');
+    if (resolvedSubjId) {
+        document.getElementById('logSubjectInput').value = resolvedSubjId;
+        populateLogTopics(resolvedSubjId);
+    }
     
     if (item.topics && item.topics.length > 0) {
         window._selectedLogTopics = [...item.topics];
@@ -7099,7 +7290,8 @@ function renderScheduleList() {
     
     const todayStr = TimeUtils.getDateKey(new Date());
     
-    let filtered = AppState.schedule.filter(s => { if (s.course === 'CSEB') return false;
+    let filtered = AppState.schedule.filter(s => {
+        if (isHiddenScheduleItem(s)) return false;
         if (currentScheduleTab === 'today') return s.date === todayStr;
         if (currentScheduleTab === 'upcoming') return s.date > todayStr;
         if (currentScheduleTab === 'past') return s.date < todayStr;
@@ -7125,7 +7317,8 @@ function renderScheduleList() {
         const isRevision = item.type === 'revision';
         let color = 'var(--neon-blue)';
         let icon = '&#128218;';
-        if (isClass) { color = 'var(--neon-purple)'; icon = '&#127979;'; }
+        if (item.isCatchup) { color = '#FF453A'; icon = '&#128293;'; }
+        else if (isClass) { color = 'var(--neon-purple)'; icon = '&#127979;'; }
         else if (isPending) { color = 'var(--neon-gold)'; icon = '&#128203;'; }
         else if (isMock) { color = 'var(--neon-red)'; icon = '&#127919;'; }
         else if (item.type === 'exam_register') { color = 'var(--neon-green)'; icon = '&#128196;'; }
@@ -7206,11 +7399,11 @@ function renderScheduleList() {
                     <div style="display:flex; align-items:flex-start; gap:10px; flex: 1; min-width: 0;">
                         <div style="width:30px; height:30px; flex-shrink: 0; border-radius:50%; background:var(--glass-bg); color:var(--text-main); display:flex; align-items:center; justify-content:center; font-size:1.1rem; box-shadow:0 2px 5px rgba(0,0,0,0.2); margin-top:2px;">${icon}</div>
                         <div style="flex: 1; min-width: 0;">
-                            <div style="font-weight:600; font-size:1.05rem; ${item.status==='completed' ? 'text-decoration:line-through; color:var(--text-muted);' : ''}" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</div>
-                            <div style="font-size:0.85rem; color:var(--text-muted);">${formatTimeStr(item.startTime)} - ${formatTimeStr(item.endTime)}</div>
+                            <div style="font-weight:600; font-size:1.05rem; ${item.status==='completed' ? 'text-decoration:line-through; color:var(--text-muted);' : ''}" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}${item.hasWeeklyExam ? ' <span style="display:inline-block; background:rgba(255,69,58,0.18); color:var(--neon-red); border:1px solid rgba(255,69,58,0.4); border-radius:8px; padding:1px 7px; font-size:0.68rem; font-weight:700; vertical-align:middle; margin-left:4px;">📝 Weekly Exam</span>' : ''}${item.isCatchup ? ' <span style="display:inline-block; background:rgba(255,159,10,0.18); color:var(--neon-gold); border:1px solid rgba(255,159,10,0.4); border-radius:8px; padding:1px 7px; font-size:0.68rem; font-weight:700; vertical-align:middle; margin-left:4px;">Catchup</span>' : ''}</div>
+                            <div style="font-size:0.85rem; color:var(--text-muted);">${item.isCatchup ? 'Flexible · Catchup Day' : `${formatTimeStr(item.startTime)} - ${formatTimeStr(item.endTime)}`}</div>
                             ${topicsArr.length > 0 ? `<div style="margin-top:5px; display:flex; flex-wrap:wrap; gap:3px;">${topicDisplay}</div>` : ''}
                             ${item.classPlatform ? `<span style="background:rgba(255,149,0,0.15); color:var(--neon-gold); padding:2px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; margin-top:5px; display:inline-block; border:1px solid rgba(255,149,0,0.3);">${escapeHtml(item.classPlatform)}</span>` : ''}
-                            ${item.classLink ? `<a href="${escapeHtml(item.classLink)}" target="_blank" rel="noopener noreferrer" style="background:transparent; border:none; color:var(--neon-gold); cursor:pointer; font-size:1.1rem; padding:0; line-height:1; text-decoration:none; margin-top:5px; margin-left:6px; display:inline-block;" title="Open Class Link">▶️</a>` : ''}
+                            ${safeUrl(item.classLink) ? `<a href="${safeUrl(item.classLink)}" target="_blank" rel="noopener noreferrer" style="background:transparent; border:none; color:var(--neon-gold); cursor:pointer; font-size:1.1rem; padding:0; line-height:1; text-decoration:none; margin-top:5px; margin-left:6px; display:inline-block;" title="Open Class Link">▶️</a>` : ''}
                             ${revisionBadges}
                         </div>
                     </div>
@@ -7231,12 +7424,134 @@ function renderScheduleList() {
     });
 }
 
+window.restoreAaClassSchedule = function() {
+    const added = seedAaClassSchedule(true);
+    renderAaClassTimetable();
+    debouncedRenderOverview();
+    if (added > 0) {
+        addNotification('AA Schedule Restored', `Restored ${added} Audit & Assurance schedule item(s) to your Planner.`, 'success');
+    } else {
+        addNotification('Schedule Complete', 'All AA class schedule items are already in your Planner.', 'info');
+    }
+};
+
+function renderAaClassTimetable() {
+    const container = document.getElementById('scheduleListContainer');
+    if (!container) return;
+
+    const todayStr = TimeUtils.getDateKey(new Date());
+    const fmtTime = (t) => {
+        const [h, m] = (t || '00:00').split(':').map(Number);
+        const ampm = h >= 12 ? 'PM' : 'AM';
+        const h12 = h % 12 || 12;
+        return `${h12}:${String(m).padStart(2, '0')} ${ampm}`;
+    };
+    const dayName = (dateStr) => {
+        const [y, m, d] = dateStr.split('-').map(Number);
+        return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short' });
+    };
+
+    const byId = new Map((AppState.schedule || []).map(s => [s.id, s]));
+    let totalClasses = 0;
+    let completedClasses = 0;
+    let totalExams = 0;
+
+    AA_CLASS_SCHEDULE_PHASES.forEach(p => {
+        p.rows.forEach(r => {
+            if (r.kind === 'class') {
+                totalClasses++;
+                if (r.hasWeeklyExam) totalExams++;
+                const saved = byId.get('aa_sched_' + r.date + '_class');
+                if (saved && saved.status === 'completed') completedClasses++;
+            }
+        });
+    });
+    const pct = totalClasses > 0 ? Math.round((completedClasses / totalClasses) * 100) : 0;
+
+    let html = `
+        <div class="aa-tt-hero">
+            <div class="aa-tt-hero-top">
+                <div>
+                    <div class="aa-tt-badge">ACCA · AUDIT &amp; ASSURANCE (AA)</div>
+                    <h2 class="aa-tt-title">Class Schedule</h2>
+                    <div class="aa-tt-subtitle">21 Dec 2026 – 10 Feb 2027 &bull; ${totalClasses} Classes (94.5 hrs) &bull; ${totalExams} Weekly Exams &bull; Final Exam: 1 Mar 2027</div>
+                </div>
+                <button type="button" class="btn btn-outline aa-tt-restore-btn" onclick="window.restoreAaClassSchedule()">↺ Sync to Planner</button>
+            </div>
+            <div class="aa-tt-shifts">
+                <span class="aa-tt-shift-pill aa-tt-shift-pm">🌇 Afternoon: 2:00 PM – 5:30 PM (21 Dec – 23 Jan)</span>
+                <span class="aa-tt-shift-pill aa-tt-shift-am">🌅 Morning: 9:30 AM – 1:00 PM (from 29 Jan)</span>
+            </div>
+            <div class="aa-tt-progress-wrap">
+                <div style="display:flex; justify-content:space-between; font-size:0.82rem; color:var(--text-muted); margin-bottom:6px;">
+                    <span>Class Attendance Progress</span>
+                    <span style="color:var(--neon-blue); font-weight:700;">${completedClasses} / ${totalClasses} (${pct}%)</span>
+                </div>
+                <div class="progress-bar-bg" style="height:8px;"><div class="progress-bar-fill fill-blue" style="width:${pct}%"></div></div>
+            </div>
+        </div>
+    `;
+
+    AA_CLASS_SCHEDULE_PHASES.forEach(phase => {
+        html += `
+            <div class="aa-tt-phase">
+                <div class="aa-tt-phase-head">
+                    <span class="aa-tt-phase-title">${escapeHtml(phase.title)}</span>
+                    <span class="aa-tt-phase-shift">${escapeHtml(phase.shiftLabel)}</span>
+                </div>
+                <div class="aa-tt-table-head">
+                    <span>DATE</span>
+                    <span>TOPIC</span>
+                    <span style="text-align:right;">TIME</span>
+                </div>
+                <div class="aa-tt-rows">
+        `;
+        phase.rows.forEach(row => {
+            if (row.kind === 'catchup') {
+                const isTodayCatchup = todayStr >= row.startDate && todayStr <= row.endDate;
+                html += `
+                    <div class="aa-tt-catchup${isTodayCatchup ? ' is-today' : ''}">
+                        <span class="aa-tt-catchup-dates">${escapeHtml(row.label)}${isTodayCatchup ? ' · TODAY' : ''}</span>
+                        <span class="aa-tt-catchup-pill">${escapeHtml(row.title)}</span>
+                    </div>
+                `;
+            } else {
+                const id = 'aa_sched_' + row.date + '_class';
+                const saved = byId.get(id);
+                const isDone = saved && saved.status === 'completed';
+                const isToday = row.date === todayStr;
+                const isPast = row.date < todayStr;
+                const isMorning = row.startTime === '09:30';
+                const canLog = !!saved && !isDone;
+                html += `
+                    <div class="aa-tt-row${isToday ? ' is-today' : ''}${isDone ? ' is-done' : ''}${isPast && !isDone ? ' is-past' : ''}" ${canLog ? `onclick="completeScheduleItem('${id}')" title="Click to log this class"` : ''}>
+                        <div class="aa-tt-date">
+                            <span>${escapeHtml(row.label)}</span>
+                            <small>${dayName(row.date)}${isToday ? ' · TODAY' : ''}</small>
+                        </div>
+                        <div class="aa-tt-topic">
+                            <span class="aa-tt-topic-text">${escapeHtml(row.title)}</span>
+                            ${row.hasWeeklyExam ? '<span class="aa-tt-exam-pill">📝 Weekly Exam</span>' : ''}
+                            ${row.shiftChange ? '<span class="aa-tt-shift-change-pill">⏰ New Time</span>' : ''}
+                            ${isDone ? '<span class="aa-tt-done-pill">✓ Done</span>' : ''}
+                        </div>
+                        <div class="aa-tt-time${isMorning ? ' is-morning' : ''}">${fmtTime(row.startTime)} - ${fmtTime(row.endTime)}</div>
+                    </div>
+                `;
+            }
+        });
+        html += `</div></div>`;
+    });
+
+    container.innerHTML = html;
+}
+
 function renderOverviewScheduleWidget() {
     const container = document.getElementById('overviewScheduleContainer');
     if (!container) return;
     
     const todayStr = TimeUtils.getDateKey(new Date());
-    let todayItems = AppState.schedule.filter(s => s.date === todayStr && s.status !== 'missed' && s.course !== 'CSEB');
+    let todayItems = AppState.schedule.filter(s => s.date === todayStr && s.status !== 'missed' && !isHiddenScheduleItem(s));
     
     if (todayItems.length === 0) {
         container.innerHTML = `<div style="text-align:center; padding:15px; color:var(--text-muted); font-size:0.9rem;">No plans scheduled for today.</div>`;
@@ -7264,7 +7579,8 @@ function renderOverviewScheduleWidget() {
         const isExamReg = item.type === 'exam_register';
         let color = 'var(--neon-blue)';
         let icon = '&#128218;';
-        if (isClass) { color = 'var(--neon-purple)'; icon = '&#127979;'; }
+        if (item.isCatchup) { color = '#FF453A'; icon = '&#128293;'; }
+        else if (isClass) { color = 'var(--neon-purple)'; icon = '&#127979;'; }
         else if (isPending) { color = 'var(--neon-gold)'; icon = '&#128203;'; }
         else if (isMock) { color = 'var(--neon-red)'; icon = '&#127919;'; }
         else if (isExamReg) { color = 'var(--neon-green)'; icon = '&#128196;'; }
@@ -7286,7 +7602,8 @@ function renderOverviewScheduleWidget() {
             const subj = getSubjectById(item.subjectId);
             const subjName = subj ? subj.name : 'Unknown Subject';
             const courseStr = subj ? (subj.course || 'ACCA') : '';
-            const displayTitle = [subjName, item.topic, item.title].filter(Boolean).join(' - ');
+            const detailTitle = (item.title && item.topic && item.title.toLowerCase().includes(item.topic.toLowerCase())) ? item.title : [item.topic, item.title].filter(Boolean).join(' - ');
+            const displayTitle = [subjName, detailTitle].filter(Boolean).join(' - ');
             
             html += `
                 <div style="display:flex; justify-content:space-between; align-items:center; gap: 10px; background:var(--glass-bg); padding:10px 12px; border-radius:10px; border-left: 3px solid ${item.status === 'completed' ? 'var(--glass-border)' : color}; ${item.status === 'completed' ? 'opacity:0.6;' : ''}">
@@ -7299,7 +7616,7 @@ function renderOverviewScheduleWidget() {
                     </div>
                     <div style="display:flex; align-items:center; gap:10px; flex-shrink: 0;">
                         <div style="font-size:0.8rem; color:var(--text-muted); white-space:nowrap;">
-                            ${formatTimeStr(item.startTime)}
+                            ${item.isCatchup ? 'Catchup Day' : `${formatTimeStr(item.startTime)}${item.hasWeeklyExam ? ' · Exam' : ''}`}
                         </div>
                         ${(!isClass && !isMock && item.status !== 'completed') ? `<button onclick="navigateTo('view-focus', {subjectId: '${item.subjectId}'})" style="background:var(--neon-blue); color:#000; border:none; padding:4px 8px; border-radius:4px; font-size:0.7rem; font-weight:bold; cursor:pointer;">FOCUS</button>` : ''}
                     </div>
@@ -7367,7 +7684,7 @@ function makeDraggableScrollable(el) {
                 e.preventDefault();
                 el.scrollLeft += e.deltaY;
             }
-        });
+        }, { passive: false });
     }
 }
 
@@ -7376,7 +7693,7 @@ document.addEventListener('DOMContentLoaded', () => {
     makeDraggableScrollable(document.getElementById('notificationsContainer'));
     makeDraggableScrollable(document.getElementById('achievementsBannerProfile'));
     makeDraggableScrollable(document.getElementById('searchFilters'));
-    makeDraggableScrollable(document.querySelector('.study-heatmap-container'));
+    makeDraggableScrollable(document.querySelector('.heatmap-grid-container'));
 });
 
 // ==========================================
@@ -7455,10 +7772,13 @@ document.addEventListener('visibilitychange', () => {
                         focusState = 'stopped';
                         const fStart = document.getElementById('focusStartBtn');
                         const fPause = document.getElementById('focusPauseBtn');
+                        const fFinish = document.getElementById('focusFinishLogBtn');
                         if (fStart) fStart.style.display = 'inline-block';
                         if (fPause) fPause.style.display = 'none';
-                        if (typeof showLogOptions === 'function') {
-                            showLogOptions();
+                        if (fFinish) fFinish.style.display = 'none';
+                        localStorage.setItem('focus_timer_state', JSON.stringify({ focusMode, focusState, focusSecondsRemaining, focusStopwatchSeconds, focusLastTick, focusStartedDuration }));
+                        if (typeof window._showFocusLogOptions === 'function') {
+                            window._showFocusLogOptions(focusStartedDuration);
                         }
                     }
                 }

@@ -11,6 +11,7 @@ const STORAGE_KEYS = {
     SESSIONS: 'cseb_session_history',
     GOALS: 'cseb_study_goals',
     ACCA_TOPICS: 'cseb_acca_topics',
+    AIA_TOPICS: 'cseb_aia_topics',
     MOCKS: 'cseb_mock_tests',
     PRACTICE: 'cseb_question_practice',
     CSEB_SYLLABUS: 'cseb_syllabus_tracker',
@@ -50,7 +51,9 @@ const debouncedRenderAttendance= debounce(() => renderAttendance(),120);
 
 const DEFAULT_SUBJECTS = [
     // ACCA Subjects
-    { id: generateId(), name: 'Audit & Assurance (AA)', course: 'ACCA', color: '#0A84FF', priority: 'High', targetHours: 38, totalHours: 0 }
+    { id: generateId(), name: 'Audit & Assurance (AA)', course: 'ACCA', color: '#0A84FF', priority: 'High', targetHours: 38, totalHours: 0 },
+    // Advanced AI for Accountants (AIA)
+    { id: generateId(), name: 'Advanced AI for Accountants', course: 'AIA', color: '#30D158', priority: 'High', targetHours: 40, totalHours: 0 }
 ];
 
 const EXAMS = [
@@ -63,6 +66,7 @@ const AppState = {
     sessions: [],
     goals: DEFAULT_GOALS,
     accaTopics: {},
+    aiaTopics: {},
     mockTests: [],
     questionPractice: { attempted: 0, correct: 0 },
     csebSyllabus: {},
@@ -72,10 +76,11 @@ const AppState = {
     workoutQuestions: [],
     workoutStats: { totalDone: 0, totalCorrect: 0 },
     upcomingMocks: [],
-    currentVersion: 'v1.2.04',
+    currentVersion: 'v1.2.05',
     dataVersion: 4,
     aaFreshPurged: false,
     aaScheduleSeeded: false,
+    aiaSeeded: false,
     availableUpdate: null,
     analyticsCache: null
 };
@@ -285,9 +290,28 @@ function isHiddenWorkoutQuestion(q) {
 }
 
 function getAaSubject() {
-    const visible = (AppState.subjects || []).filter(s => s && !isHiddenSubject(s));
+    const visible = (AppState.subjects || []).filter(s => s && !isHiddenSubject(s) && (s.course || 'ACCA') === 'ACCA');
     return visible.find(s => /audit|\(aa\)|\baa\b/i.test(s.name || '')) || visible[0] || null;
 }
+
+function getAiaSubject() {
+    const visible = (AppState.subjects || []).filter(s => s && !isHiddenSubject(s) && s.course === 'AIA');
+    return visible.find(s => /advanced ai|\(aia\)|\baia\b/i.test(s.name || '')) || visible[0] || null;
+}
+
+function getCourseSyllabusObj(course) {
+    if (course === 'CSEB') return AppState.csebSyllabus || {};
+    if (course === 'AIA') return AppState.aiaTopics || {};
+    return AppState.accaTopics || {};
+}
+
+function getCourseSyllabusKey(course) {
+    if (course === 'CSEB') return 'csebSyllabus';
+    if (course === 'AIA') return 'aiaTopics';
+    return 'accaTopics';
+}
+
+const AIA_SEED_KEY = 'cseb_aia_seeded_v1';
 
 window.isHiddenSession = isHiddenSession;
 window.isHiddenSubject = isHiddenSubject;
@@ -460,10 +484,10 @@ function loadData() {
     });
 
     // Ensure Audit & Assurance (AA) default subject exists when no visible ACCA subject is present
-    const hasVisibleAcca = AppState.subjects.some(s => s && !isHiddenSubject(s));
+    const hasVisibleAcca = AppState.subjects.some(s => s && !isHiddenSubject(s) && (s.course || 'ACCA') === 'ACCA');
     if (!hasVisibleAcca) {
-        AppState.subjects.push(...DEFAULT_SUBJECTS.map(d => ({ ...d, id: generateId() })));
-        changed = true;
+        const aaDefault = DEFAULT_SUBJECTS.find(d => d.course === 'ACCA');
+        if (aaDefault) { AppState.subjects.push({ ...aaDefault, id: generateId() }); changed = true; }
     }
     if (changed) saveData('subjects');
 
@@ -476,10 +500,14 @@ function loadData() {
     AppState.questionPractice = Storage.get(STORAGE_KEYS.PRACTICE, { attempted: 0, correct: 0 });
     AppState.csebSyllabus = Storage.get(STORAGE_KEYS.CSEB_SYLLABUS, {});
     AppState.accaTopics = Storage.get(STORAGE_KEYS.ACCA_TOPICS, {});
+    AppState.aiaTopics = Storage.get(STORAGE_KEYS.AIA_TOPICS, {});
     
-    // Force reset if accaTopics is an old legacy array to trigger the fallback builder
+    // Force reset if accaTopics/aiaTopics is an old legacy array to trigger the fallback builder
     if (Array.isArray(AppState.accaTopics)) {
         AppState.accaTopics = {};
+    }
+    if (Array.isArray(AppState.aiaTopics)) {
+        AppState.aiaTopics = {};
     }
 
     AppState.notifications = Storage.get(STORAGE_KEYS.NOTIFICATIONS, []);
@@ -746,6 +774,7 @@ function loadData() {
 
     AppState.aaFreshPurged = !!sysState.aaFreshPurged || localStorage.getItem(AA_FRESH_PURGE_KEY) === '1';
     AppState.aaScheduleSeeded = !!sysState.aaScheduleSeeded || localStorage.getItem(AA_SCHEDULE_SEED_KEY) === '1';
+    AppState.aiaSeeded = !!sysState.aiaSeeded || localStorage.getItem(AIA_SEED_KEY) === '1';
 
     // Check if any FR data remains (e.g. first load on v1.2.01 or synced from older device)
     const hasLegacyFrTopics = Object.keys(AppState.accaTopics || {}).some(c => FR_LEGACY_CATEGORIES.has(c)) ||
@@ -785,6 +814,48 @@ function loadData() {
         if (topicsChanged) saveData('accaTopics');
         seedAaClassSchedule(false);
     }
+    ensureAiaCourseSeeded();
+}
+
+function ensureAiaCourseSeeded() {
+    let aiaTopicsChanged = false;
+    const aiaDefaults = buildDefaultAiaTopics();
+    if (!AppState.aiaTopics || Object.keys(AppState.aiaTopics).length === 0) {
+        AppState.aiaTopics = aiaDefaults;
+        aiaTopicsChanged = true;
+    } else {
+        Object.entries(aiaDefaults).forEach(([cat, topics]) => {
+            if (!Array.isArray(AppState.aiaTopics[cat])) {
+                AppState.aiaTopics[cat] = topics.map(t => ({ ...t }));
+                aiaTopicsChanged = true;
+            } else {
+                topics.forEach(dt => {
+                    if (!AppState.aiaTopics[cat].some(t => t && t.name === dt.name)) {
+                        AppState.aiaTopics[cat].push({ ...dt });
+                        aiaTopicsChanged = true;
+                    }
+                });
+            }
+        });
+    }
+    if (aiaTopicsChanged) saveData('aiaTopics');
+
+    const hasVisibleAia = (AppState.subjects || []).some(s => s && !isHiddenSubject(s) && s.course === 'AIA');
+    if (!AppState.aiaSeeded && !hasVisibleAia) {
+        const aiaDefault = DEFAULT_SUBJECTS.find(d => d.course === 'AIA');
+        if (aiaDefault) {
+            AppState.subjects.push({ ...aiaDefault, id: generateId() });
+            invalidateSubjectCache();
+            saveData('subjects');
+        }
+        AppState.aiaSeeded = true;
+        localStorage.setItem(AIA_SEED_KEY, '1');
+        saveData('system');
+    } else if (!AppState.aiaSeeded && hasVisibleAia) {
+        AppState.aiaSeeded = true;
+        localStorage.setItem(AIA_SEED_KEY, '1');
+        saveData('system');
+    }
 }
 
 function isCsebSessionCheck(s) {
@@ -797,6 +868,7 @@ function isCsebSessionCheck(s) {
 function purgeFrDataForAaFreshStart(resetAllAaProgress = false) {
     const frSubjectIds = new Set((AppState.subjects || []).filter(isFrSubject).map(s => s.id));
     const csebSubjectIds = new Set((AppState.subjects || []).filter(isCsebSubject).map(s => s.id));
+    const aiaSubjectIds = new Set((AppState.subjects || []).filter(s => s && s.course === 'AIA').map(s => s.id));
 
     const isPreAaDate = (raw) => {
         if (!raw) return true;
@@ -811,6 +883,7 @@ function purgeFrDataForAaFreshStart(resetAllAaProgress = false) {
     AppState.sessions = (AppState.sessions || []).filter(s => {
         if (!s) return false;
         if (csebSubjectIds.has(s.subjectId) || s.course === 'CSEB') return true; // keep CSEB hidden untouched
+        if (!resetAllAaProgress && (aiaSubjectIds.has(s.subjectId) || s.course === 'AIA')) return true; // keep AIA untouched
         if (resetAllAaProgress) return false;
         if (frSubjectIds.has(s.subjectId) || s.course === 'FR') return false;
         const subj = getSubjectById(s.subjectId);
@@ -826,6 +899,7 @@ function purgeFrDataForAaFreshStart(resetAllAaProgress = false) {
     AppState.mockTests = (AppState.mockTests || []).filter(m => {
         if (!m) return false;
         if (m.course === 'CSEB') return true;
+        if (!resetAllAaProgress && m.course === 'AIA') return true;
         if (resetAllAaProgress) return false;
         if (frSubjectIds.has(m.subjectId) || m.course === 'FR') return false;
         if (m.syllabusArea && FR_LEGACY_CATEGORIES.has(m.syllabusArea)) return false;
@@ -840,6 +914,7 @@ function purgeFrDataForAaFreshStart(resetAllAaProgress = false) {
     AppState.upcomingMocks = (AppState.upcomingMocks || []).filter(m => {
         if (!m) return false;
         if (m.course === 'CSEB') return true;
+        if (!resetAllAaProgress && m.course === 'AIA') return true;
         if (resetAllAaProgress) return false;
         if (frSubjectIds.has(m.subjectId) || m.course === 'FR') return false;
         if (m.syllabusArea && FR_LEGACY_CATEGORIES.has(m.syllabusArea)) return false;
@@ -855,6 +930,7 @@ function purgeFrDataForAaFreshStart(resetAllAaProgress = false) {
         AppState.questionPractice = AppState.questionPractice.filter(p => {
             if (!p) return false;
             if (p.course === 'CSEB') return true;
+            if (!resetAllAaProgress && p.course === 'AIA') return true;
             if (resetAllAaProgress) return false;
             if (p.course === 'FR' || p.course === 'Legacy') return false;
             if (p.syllabusArea && FR_LEGACY_CATEGORIES.has(p.syllabusArea)) return false;
@@ -868,6 +944,7 @@ function purgeFrDataForAaFreshStart(resetAllAaProgress = false) {
     AppState.workoutQuestions = (AppState.workoutQuestions || []).filter(q => {
         if (!q) return false;
         if (q.course === 'CSEB') return true;
+        if (!resetAllAaProgress && q.course === 'AIA') return true;
         if (resetAllAaProgress) return false;
         if (q.course === 'FR') return false;
         if (q.subject && (FR_LEGACY_CATEGORIES.has(q.subject) || FR_TOPIC_NAMES.has(q.subject))) return false;
@@ -883,6 +960,7 @@ function purgeFrDataForAaFreshStart(resetAllAaProgress = false) {
     AppState.schedule = (AppState.schedule || []).filter(item => {
         if (!item) return false;
         if (csebSubjectIds.has(item.subjectId) || item.course === 'CSEB') return true;
+        if (!resetAllAaProgress && (aiaSubjectIds.has(item.subjectId) || item.course === 'AIA')) return true;
         if (item.id && item.id.startsWith('aa_sched_')) return !resetAllAaProgress ? true : false;
         if (resetAllAaProgress) return false;
         if (frSubjectIds.has(item.subjectId) || item.course === 'FR') return false;
@@ -928,8 +1006,16 @@ function purgeFrDataForAaFreshStart(resetAllAaProgress = false) {
     // 9. Remove FR subjects permanently and ensure clean Audit & Assurance (AA) subject exists
     AppState.subjects = (AppState.subjects || []).filter(s => s && !isFrSubject(s));
     invalidateSubjectCache();
-    if (!AppState.subjects.some(s => s && !isHiddenSubject(s))) {
-        AppState.subjects.push(...DEFAULT_SUBJECTS.map(d => ({ ...d, id: generateId() })));
+    if (!AppState.subjects.some(s => s && !isHiddenSubject(s) && (s.course || 'ACCA') === 'ACCA')) {
+        const aaDefault = DEFAULT_SUBJECTS.find(d => d.course === 'ACCA');
+        if (aaDefault) AppState.subjects.push({ ...aaDefault, id: generateId() });
+        invalidateSubjectCache();
+    }
+    if (!resetAllAaProgress && !AppState.aiaSeeded && !AppState.subjects.some(s => s && !isHiddenSubject(s) && s.course === 'AIA')) {
+        const aiaDefault = DEFAULT_SUBJECTS.find(d => d.course === 'AIA');
+        if (aiaDefault) AppState.subjects.push({ ...aiaDefault, id: generateId() });
+        AppState.aiaSeeded = true;
+        localStorage.setItem(AIA_SEED_KEY, '1');
         invalidateSubjectCache();
     }
 
@@ -1026,14 +1112,31 @@ function buildDefaultAccaTopics() {
     };
 }
 
+function buildDefaultAiaTopics() {
+    return {
+        "Data Analytics with AI": [
+            { name: "Data Analytics with AI", completed: false, difficulty: "Medium" }
+        ],
+        "Agentic AI in Accounting & Finance": [
+            { name: "Agentic AI in Accounting & Finance", completed: false, difficulty: "Hard" }
+        ],
+        "RPA Workflow Automation": [
+            { name: "RPA Workflow Automation", completed: false, difficulty: "Medium" }
+        ],
+        "Machine Learning for Finance": [
+            { name: "Machine Learning for Finance", completed: false, difficulty: "Hard" }
+        ]
+    };
+}
+
 window.showWhatsNewPopup = async function() {
-    let title = 'Release Notes (' + (AppState.currentVersion || 'v1.2.04') + ')';
-    let description = "You're on <b>" + (AppState.currentVersion || 'v1.2.04') + "</b> \u2014 ACCA Audit & Assurance (AA) Edition & Final Release Polish!";
+    let title = 'Release Notes (' + (AppState.currentVersion || 'v1.2.05') + ')';
+    let description = "You're on <b>" + (AppState.currentVersion || 'v1.2.05') + "</b> \u2014 Advanced AI for Accountants & Multi-Course Hub!";
     let features = [
-        "<div style='margin-bottom:8px'><b>\uD83D\uDCDA ACCA Audit &amp; Assurance (AA) Syllabus</b></div>Fresh 5-area AA syllabus (33 topics across Framework &amp; Ethics, Planning &amp; Risk Assessment, Internal Control, Audit Evidence, and Review &amp; Reporting) starting at 0% with final exam countdown for 1 Mar 2027.",
-        "<div style='margin-bottom:8px'><b>\uD83D\uDCC5 Preloaded AA Class Schedule &amp; Timetable Tab</b></div>All 27 live classes (94.5 hrs), 6 weekly exams, and all 5 catchup day blocks (21 Dec 2026 \u2013 10 Feb 2027, switching to 9:30 AM \u2013 1:00 PM on 29 Jan) are preloaded into Planner, Today's Schedule, and Attendance.",
-        "<div style='margin-bottom:8px'><b>\uD83E\uDD16 AA-Tuned AI Recommendations</b></div>Analytics AI guidance targets Audit &amp; Assurance topics and ISA standards with accurate ISA code matching and Section A &amp; B exam tips.",
-        "<div style='margin-bottom:8px'><b>\u26A1 Reliability &amp; Performance Polish</b></div>Hardened cloud sync &amp; offline updates, restored Focus Mode reload persistence, theme-aware reused charts, XSS hardening, PDF streak fixes, mobile table/nav polish, and faster DOM updates."
+        "<div style='margin-bottom:8px'><b>\uD83E\uDD16 New Course: Advanced AI for Accountants (AIA)</b></div>Dedicated AIA course with 4 syllabus modules: Data Analytics with AI, Agentic AI in Accounting &amp; Finance, RPA Workflow Automation, and Machine Learning for Finance.",
+        "<div style='margin-bottom:8px'><b>\uD83D\uDCDA Multi-Course Hub &amp; Tracking</b></div>Switch cleanly between ACCA Audit &amp; Assurance (AA) and Advanced AI for Accountants (AIA) across Course Hub, Sessions, Schedule, Practice, Mock Exams, Upcoming Mocks, Question Bank, and PDF exports.",
+        "<div style='margin-bottom:8px'><b>\uD83D\uDCCA AIA Readiness &amp; Analytics</b></div>Added an AIA tab in Mock Exam Performance, live AIA Readiness gauge alongside ACCA AA, and isolated AA standard-level recommendations.",
+        "<div style='margin-bottom:8px'><b>\u2601\uFE0F Full Cloud Sync</b></div>AIA syllabus progress and seed state sync bidirectionally with Firestore while preserving all existing ACCA AA records and schedule entries."
     ];
 
     try {
@@ -1075,6 +1178,7 @@ function saveData(key) {
     }
     if (key === 'goals' || key === 'all') Storage.set(STORAGE_KEYS.GOALS, AppState.goals);
     if (key === 'accaTopics' || key === 'all') Storage.set(STORAGE_KEYS.ACCA_TOPICS, AppState.accaTopics);
+    if (key === 'aiaTopics' || key === 'all') Storage.set(STORAGE_KEYS.AIA_TOPICS, AppState.aiaTopics);
     if (key === 'mocks' || key === 'all') Storage.set(STORAGE_KEYS.MOCKS, AppState.mockTests);
     if (key === 'practice' || key === 'all') Storage.set(STORAGE_KEYS.PRACTICE, AppState.questionPractice);
     if (key === 'csebSyllabus' || key === 'all') Storage.set(STORAGE_KEYS.CSEB_SYLLABUS, AppState.csebSyllabus);
@@ -1089,7 +1193,8 @@ function saveData(key) {
         availableUpdate: AppState.availableUpdate,
         dataVersion: AppState.dataVersion,
         aaFreshPurged: !!AppState.aaFreshPurged,
-        aaScheduleSeeded: !!AppState.aaScheduleSeeded
+        aaScheduleSeeded: !!AppState.aaScheduleSeeded,
+        aiaSeeded: !!AppState.aiaSeeded
     });
 
     if (key === 'sessions' || key === 'mocks' || key === 'all') {
@@ -1277,7 +1382,7 @@ function initNavigation() {
                 renderUpcomingMocksInMocks();
             }
             if (targetId === 'view-subjects') {
-                window.selectCourseView('ACCA');
+                window.backToCourses();
             }
             if (targetId === 'view-focus') {
                 try {
@@ -1362,6 +1467,20 @@ function initSubjects() {
 
 let currentViewCourse = 'ACCA';
 
+function renderCourseSelectionStats() {
+    const updateCard = (course, elId, syllabusObj) => {
+        const el = document.getElementById(elId);
+        if (!el) return;
+        const count = (AppState.subjects || []).filter(s => s && !isHiddenSubject(s) && (s.course || 'ACCA') === course).length;
+        const topics = Object.values(syllabusObj || {}).flat().filter(Boolean);
+        const done = topics.filter(t => t.completed).length;
+        const pct = topics.length > 0 ? Math.round((done / topics.length) * 100) : 0;
+        el.textContent = `${count} subject${count === 1 ? '' : 's'} \u00B7 ${pct}% syllabus (${done}/${topics.length})`;
+    };
+    updateCard('ACCA', 'courseCardAccaMeta', AppState.accaTopics);
+    updateCard('AIA', 'courseCardAiaMeta', AppState.aiaTopics);
+}
+
 window.selectCourseView = function(course) {
     currentViewCourse = course || 'ACCA';
     const cView = document.getElementById('courseSelectionView');
@@ -1371,15 +1490,19 @@ window.selectCourseView = function(course) {
     const openBtn = document.getElementById('openSubjectModalBtn');
     if (openBtn) openBtn.style.display = 'inline-block';
     const titleEl = document.getElementById('currentCourseTitle');
-    if (titleEl) titleEl.textContent = currentViewCourse + ' Subjects';
-    
-    // Topic Tracker Visibility
-    const accaContainer = document.getElementById('accaTopicTrackerContainer');
+    const labels = { ACCA: 'ACCA Subjects', AIA: 'Advanced AI for Accountants' };
+    if (titleEl) titleEl.textContent = labels[currentViewCourse] || (currentViewCourse + ' Subjects');
     renderSubjects();
 };
 
 window.backToCourses = function() {
-    window.selectCourseView('ACCA');
+    const cView = document.getElementById('courseSelectionView');
+    if (cView) cView.style.display = 'block';
+    const sView = document.getElementById('subjectsListView');
+    if (sView) sView.style.display = 'none';
+    const openBtn = document.getElementById('openSubjectModalBtn');
+    if (openBtn) openBtn.style.display = 'inline-block';
+    renderCourseSelectionStats();
 };
 
 function renderSubjects() {
@@ -1392,7 +1515,8 @@ function renderSubjects() {
     if (!appCache.analytics) rebuildAnalyticsCache();
     const subjectTotals = appCache.analytics.data.subjTotals || {};
 
-    const filteredSubjects = AppState.subjects.filter(s => s && !isHiddenSubject(s));
+    renderCourseSelectionStats();
+    const filteredSubjects = AppState.subjects.filter(s => s && !isHiddenSubject(s) && (s.course || 'ACCA') === currentViewCourse);
 
     filteredSubjects.forEach(subj => {
         const totalHours = ((subjectTotals[subj.id] || 0) / 3600);
@@ -1432,21 +1556,26 @@ function renderSubjects() {
             // New logic: Flatten categories to count overall
             syllabusTopics = [].concat(...Object.values(AppState.accaTopics));
             syllabusType = 'accaTopics';
+        } else if (subjCourse === 'AIA' && AppState.aiaTopics) {
+            syllabusTopics = [].concat(...Object.values(AppState.aiaTopics));
+            syllabusType = 'aiaTopics';
         }
         
         if (syllabusTopics && syllabusTopics.length > 0) {
             let completed = 0;
             syllabusTopics.forEach(t => { if(t.completed) completed++; });
             const pct = Math.round((completed / syllabusTopics.length) * 100);
+            const accentColor = subjCourse === 'AIA' ? 'var(--neon-green)' : 'var(--neon-blue)';
+            const fillClass = subjCourse === 'AIA' ? 'fill-green' : 'fill-blue';
             
             html += `
                 <div style="margin-bottom: 15px; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 15px;">
                     <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
                         <span style="font-size: 0.85rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Syllabus</span>
-                        <span style="font-size: 0.85rem; color: var(--neon-blue); font-weight: 600;">${pct}%</span>
+                        <span style="font-size: 0.85rem; color: ${accentColor}; font-weight: 600;">${pct}%</span>
                     </div>
                     <div class="progress-bar-bg" style="height: 6px; margin-bottom: 5px;">
-                        <div class="progress-bar-fill fill-blue" style="width: ${pct}%"></div>
+                        <div class="progress-bar-fill ${fillClass}" style="width: ${pct}%"></div>
                     </div>
                     <div style="font-size: 0.75rem; color: var(--text-muted); text-align: right;">Click to view topics</div>
                 </div>
@@ -1488,6 +1617,9 @@ window.openSyllabusModal = (subjId) => {
     } else if (currentViewCourse === 'ACCA' && AppState.accaTopics) {
         syllabusTopics = [].concat(...Object.values(AppState.accaTopics));
         syllabusType = 'accaTopics';
+    } else if (currentViewCourse === 'AIA' && AppState.aiaTopics) {
+        syllabusTopics = [].concat(...Object.values(AppState.aiaTopics));
+        syllabusType = 'aiaTopics';
     }
     
     if (!syllabusTopics || syllabusTopics.length === 0) {
@@ -1567,12 +1699,15 @@ window.openSyllabusModal = (subjId) => {
         list.appendChild(label);
     };
 
-    if (syllabusType === 'accaTopics' && AppState.accaTopics) {
+    if ((syllabusType === 'accaTopics' && AppState.accaTopics) || (syllabusType === 'aiaTopics' && AppState.aiaTopics)) {
+        const grouped = syllabusType === 'aiaTopics' ? AppState.aiaTopics : AppState.accaTopics;
+        const accent = syllabusType === 'aiaTopics' ? 'var(--neon-green)' : 'var(--neon-blue)';
+        const bg = syllabusType === 'aiaTopics' ? 'rgba(48,209,88,0.12)' : 'rgba(10,132,255,0.1)';
         let rowIdx = 0;
-        Object.entries(AppState.accaTopics).forEach(([areaName, areaTopics]) => {
+        Object.entries(grouped).forEach(([areaName, areaTopics]) => {
             if (!Array.isArray(areaTopics) || areaTopics.length === 0) return;
             const header = document.createElement('div');
-            header.style.cssText = 'font-size:0.78rem; font-weight:700; text-transform:uppercase; letter-spacing:0.6px; color:var(--neon-blue); margin-top:12px; padding:6px 10px; background:rgba(10,132,255,0.1); border-radius:8px; border-left:3px solid var(--neon-blue);';
+            header.style.cssText = `font-size:0.78rem; font-weight:700; text-transform:uppercase; letter-spacing:0.6px; color:${accent}; margin-top:12px; padding:6px 10px; background:${bg}; border-radius:8px; border-left:3px solid ${accent};`;
             header.textContent = areaName;
             list.appendChild(header);
             areaTopics.forEach(topic => appendTopicRow(topic, rowIdx++));
@@ -2613,6 +2748,17 @@ function renderAnalytics() {
             });
         });
 
+        let aiaTopicsCompleted = 0, totalAiaTopics = 0;
+        Object.entries(AppState.aiaTopics || {}).forEach(([area, topics]) => {
+            if (!Array.isArray(topics)) return;
+            initAreaObj(area, 'AIA');
+            topics.forEach(t => {
+                performanceData[area].totalTopics++;
+                totalAiaTopics++;
+                if(t.completed) { performanceData[area].completedTopics++; aiaTopicsCompleted++; }
+            });
+        });
+
         let csebTopicsCompleted = 0, totalCsebTopics = 0;
         Object.entries({} /* CSEB syllabus hidden */).forEach(([area, topics]) => {
             if (!Array.isArray(topics)) return;
@@ -2712,7 +2858,7 @@ function renderAnalytics() {
             } else {
                 let weakestHtml = '';
                 weakestAreas.forEach(w => {
-                    const subjObj = AppState.subjects.find(s => s.name === w.area) || (w.course === 'ACCA' ? getAaSubject() : null);
+                    const subjObj = AppState.subjects.find(s => s.name === w.area) || (w.course === 'ACCA' ? getAaSubject() : (w.course === 'AIA' ? getAiaSubject() : null));
                     const subjId = subjObj ? subjObj.id : '';
                     const scoreText = w.statusText === 'Need Data' ? 'Untested (Needs Data)' : `Avg Score: ${Math.round(w.compositeScore)}%`;
                     weakestHtml += `
@@ -2735,7 +2881,7 @@ function renderAnalytics() {
             } else {
                 let recsHtml = '';
                 weakestAreas.forEach(w => {
-                    const syllabusObj = w.course === 'CSEB' ? AppState.csebSyllabus : AppState.accaTopics;
+                    const syllabusObj = getCourseSyllabusObj(w.course);
                     const topics = syllabusObj[w.area] || [];
                     const hardTopics = topics.filter(t => t.difficulty === 'Hard' && !t.completed).slice(0, 2);
                     const focusTopics = hardTopics.length > 0 ? hardTopics : topics.filter(t => !t.completed).slice(0, 2);
@@ -2767,8 +2913,10 @@ function renderAnalytics() {
         };
 
         const accaConsistencyPct = getCourseConsistency('ACCA');
+        const aiaConsistencyPct = getCourseConsistency('AIA');
         const csebConsistencyPct = getCourseConsistency('CSEB');
         const accaSylPct = totalAccaTopics > 0 ? (accaTopicsCompleted / totalAccaTopics) * 100 : 0;
+        const aiaSylPct = totalAiaTopics > 0 ? (aiaTopicsCompleted / totalAiaTopics) * 100 : 0;
         const csebSylPct = totalCsebTopics > 0 ? (csebTopicsCompleted / totalCsebTopics) * 100 : 0;
         const accaAreas = matrixRows.filter(r => r.course === 'ACCA');
         const accaPracAtt = accaAreas.reduce((sum, r) => sum + r.practiceAtt, 0);
@@ -2787,9 +2935,20 @@ function renderAnalytics() {
         const csebMockPct = sumCMockM > 0 ? (sumCMockS / sumCMockM) * 100 : 0;
         const csebReadiness = (csebSylPct * 0.35) + (csebMockPct * 0.25) + (csebPracPct * 0.25) + (csebConsistencyPct * 0.15);
 
+        const aiaAreas = matrixRows.filter(r => r.course === 'AIA');
+        const aiaPracAtt = aiaAreas.reduce((sum, r) => sum + r.practiceAtt, 0);
+        const aiaPracCor = aiaAreas.reduce((sum, r) => sum + r.practiceCor, 0);
+        const aiaPracPct = aiaPracAtt > 0 ? (aiaPracCor / aiaPracAtt) * 100 : 0;
+        let sumAiaMockS = 0, sumAiaMockM = 0;
+        aiaAreas.forEach(r => r.mockScores.forEach((s, i) => { sumAiaMockS += s; sumAiaMockM += r.mockMaxScores[i]; }));
+        const aiaMockPct = sumAiaMockM > 0 ? (sumAiaMockS / sumAiaMockM) * 100 : 0;
+        const aiaReadiness = (aiaSylPct * 0.35) + (aiaMockPct * 0.25) + (aiaPracPct * 0.25) + (aiaConsistencyPct * 0.15);
+
         if(e('readinessAcca')) e('readinessAcca').textContent = Math.min(100, Math.round(accaReadiness)) + '%';
+        if(e('readinessAia')) e('readinessAia').textContent = Math.min(100, Math.round(aiaReadiness)) + '%';
         if(e('readinessCseb')) e('readinessCseb').textContent = Math.min(100, Math.round(csebReadiness)) + '%';
         if(e('readinessAccaBar')) e('readinessAccaBar').style.width = Math.min(100, Math.round(accaReadiness)) + '%';
+        if(e('readinessAiaBar')) e('readinessAiaBar').style.width = Math.min(100, Math.round(aiaReadiness)) + '%';
         if(e('readinessCsebBar')) e('readinessCsebBar').style.width = Math.min(100, Math.round(csebReadiness)) + '%';
     } catch(perfErr) {
         console.warn('Performance matrix error (non-fatal):', perfErr);
@@ -3204,18 +3363,20 @@ function initRetrospectiveLogging() {
                                 });
                                 saveData('csebSyllabus');
                             }
-                        } else if (courseCode === 'ACCA' && AppState.accaTopics) {
-                            let accaChanged = false;
+                        } else if ((courseCode === 'ACCA' && AppState.accaTopics) || (courseCode === 'AIA' && AppState.aiaTopics)) {
+                            const sylObj = getCourseSyllabusObj(courseCode);
+                            const sylKey = getCourseSyllabusKey(courseCode);
+                            let sylChanged = false;
                             topicsArray.forEach(tName => {
-                                Object.keys(AppState.accaTopics).forEach(area => {
-                                    const t = AppState.accaTopics[area].find(x => (x.name || x.topic || x) === tName);
+                                Object.keys(sylObj).forEach(area => {
+                                    const t = (sylObj[area] || []).find(x => (x.name || x.topic || x) === tName);
                                     if (t && !t.completed) {
                                         t.completed = true;
-                                        accaChanged = true;
+                                        sylChanged = true;
                                     }
                                 });
                             });
-                            if (accaChanged) saveData('accaTopics');
+                            if (sylChanged) saveData(sylKey);
                         }
                     }
                 }
@@ -3292,6 +3453,8 @@ function populateLogTopics(subjId) {
         if (key) syllabusTopics = AppState.csebSyllabus[key];
     } else if (currentViewCourse === 'ACCA' && AppState.accaTopics) {
         syllabusTopics = [].concat(...Object.values(AppState.accaTopics));
+    } else if (currentViewCourse === 'AIA' && AppState.aiaTopics) {
+        syllabusTopics = [].concat(...Object.values(AppState.aiaTopics));
     }
     
     if (syllabusTopics && syllabusTopics.length > 0) {
@@ -3528,6 +3691,8 @@ function getStandardWiseAnalytics() {
     if (Array.isArray(AppState.sessions)) {
         AppState.sessions.forEach(s => {
             if (isHiddenSession(s)) return;
+            const _subj = getSubjectById(s.subjectId);
+            if (s.course === 'AIA' || _subj?.course === 'AIA') return;
             const rawDate = s.startTime || s.date;
             if (!rawDate) return;
             const d = new Date(rawDate);
@@ -3565,7 +3730,7 @@ function getStandardWiseAnalytics() {
     // Scan question practice
     if (Array.isArray(AppState.questionPractice)) {
         AppState.questionPractice.forEach(p => {
-            if (isHiddenPractice(p)) return;
+            if (isHiddenPractice(p) || p.course === 'AIA') return;
             const key = p.topic || p.syllabusArea;
             if (!key) return;
             const n = norm(key);
@@ -3580,7 +3745,7 @@ function getStandardWiseAnalytics() {
     // Scan workout bank
     if (Array.isArray(AppState.workoutQuestions)) {
         AppState.workoutQuestions.forEach(q => {
-            if (isHiddenWorkoutQuestion(q)) return;
+            if (isHiddenWorkoutQuestion(q) || q.course === 'AIA') return;
             const key = q.subtopic || q.subject;
             if (!key) return;
             const n = norm(key);
@@ -3597,7 +3762,7 @@ function getStandardWiseAnalytics() {
     // Scan mocks
     if (Array.isArray(AppState.mockTests)) {
         AppState.mockTests.forEach(m => {
-            if (isHiddenMock(m)) return;
+            if (isHiddenMock(m) || m.course === 'AIA') return;
             const key = m.topic || m.syllabusArea;
             if (!key) return;
             const n = norm(key);
@@ -3951,12 +4116,20 @@ window.initApp = function() {
 
 // ── Helpers ────────────────────────────────
 function getWorkoutSubjectsForCourse(course) {
-    if (course === 'ACCA' || course === 'ALL') {
-        return Object.values(AppState.accaTopics).flat().map(t => t.name);
+    if (course === 'ACCA') {
+        return Object.values(AppState.accaTopics || {}).flat().map(t => t.name);
     }
-    // CSEB — combine subject names + syllabus area names
+    if (course === 'AIA') {
+        return Object.values(AppState.aiaTopics || {}).flat().map(t => t.name);
+    }
+    if (course === 'ALL') {
+        const all = [
+            ...Object.values(AppState.accaTopics || {}).flat().map(t => t.name),
+            ...Object.values(AppState.aiaTopics || {}).flat().map(t => t.name)
+        ];
+        return [...new Set(all)];
+    }
     return [];
-    // cseb subjects hidden
 }
 
 function populateWqSubjects() {
@@ -4027,10 +4200,14 @@ function getPredefinedSubtopics(course, subject) {
     if (subject && subject !== 'ALL') {
         if (course === 'CSEB' && AppState.csebSyllabus && AppState.csebSyllabus[subject]) {
             subtopics = AppState.csebSyllabus[subject].map(t => t.name);
-        } else if ((course === 'ACCA' || course === 'ALL') && AppState.accaTopics) {
-            if (AppState.accaTopics[subject]) {
-                subtopics = AppState.accaTopics[subject].map(t => t.name);
-            }
+        } else if (course === 'AIA' && AppState.aiaTopics && AppState.aiaTopics[subject]) {
+            subtopics = AppState.aiaTopics[subject].map(t => t.name);
+        } else if (course === 'ACCA' && AppState.accaTopics && AppState.accaTopics[subject]) {
+            subtopics = AppState.accaTopics[subject].map(t => t.name);
+        } else if (course === 'ALL') {
+            const accaArr = AppState.accaTopics?.[subject] || [];
+            const aiaArr = AppState.aiaTopics?.[subject] || [];
+            subtopics = [...accaArr, ...aiaArr].map(t => t.name);
         }
     }
     return subtopics;
@@ -4460,7 +4637,7 @@ function initMocksAndPractice() {
     const populatePracticeAreas = (course) => {
         if(!areaSelect) return;
         areaSelect.innerHTML = '<option value="">Select Area</option>';
-        const syllabusObj = course === 'CSEB' ? AppState.csebSyllabus : AppState.accaTopics;
+        const syllabusObj = getCourseSyllabusObj(course);
         const areas = Object.keys(syllabusObj);
         areas.forEach(area => {
             const opt = document.createElement('option');
@@ -4488,7 +4665,7 @@ function initMocksAndPractice() {
         if(!topicSelect) return;
         topicSelect.innerHTML = '<option value="">Select Topic</option>';
         if(!area) return;
-        const syllabusObj = course === 'CSEB' ? AppState.csebSyllabus : AppState.accaTopics;
+        const syllabusObj = getCourseSyllabusObj(course);
         const topics = syllabusObj[area] || [];
         if (!Array.isArray(topics)) return;
         
@@ -4584,7 +4761,7 @@ function initMocksAndPractice() {
     const populateMockAreas = (course) => {
         if(!mockAreaSelect) return;
         mockAreaSelect.innerHTML = '<option value="">General</option>';
-        const syllabusObj = course === 'CSEB' ? AppState.csebSyllabus : AppState.accaTopics;
+        const syllabusObj = getCourseSyllabusObj(course);
         Object.keys(syllabusObj).forEach(area => {
             const opt = document.createElement('option');
             opt.value = area;
@@ -4600,7 +4777,7 @@ function initMocksAndPractice() {
         if(addSelect) addSelect.innerHTML = '';
         if(!area || area === 'General') return;
         
-        const syllabusObj = course === 'CSEB' ? AppState.csebSyllabus : AppState.accaTopics;
+        const syllabusObj = getCourseSyllabusObj(course);
         const topics = syllabusObj[area];
         if (topics && Array.isArray(topics)) {
             topics.forEach(t => {
@@ -4983,7 +5160,7 @@ function _populateUMAreaDropdown(course, selectedArea) {
     const sel = document.getElementById('umAreaInput');
     if (!sel) return;
     sel.innerHTML = '<option value="">No specific area</option>';
-    const syllabusObj = course === 'CSEB' ? AppState.csebSyllabus : AppState.accaTopics;
+    const syllabusObj = getCourseSyllabusObj(course);
     Object.keys(syllabusObj || {}).forEach(area => {
         const opt = document.createElement('option');
         opt.value = area;
@@ -6808,6 +6985,7 @@ function updateScheduleExamAlert() {
     EXAMS.forEach(exam => {
         if (course === 'CSEB' && !exam.category.includes('CAT')) return;
         if (course === 'ACCA' && !exam.category.includes('ACCA')) return;
+        if (course === 'AIA' && !exam.category.includes('AIA')) return;
         if (exam.postponed || !exam.date) return; // Skip postponed exams
         
         const examDate = new Date(exam.date);
@@ -6846,24 +7024,26 @@ function addCustomTopicToSyllabus(subjId, topicName) {
             AppState.csebSyllabus[subj.name] = [{ name: topicName, completed: false, difficulty: 'Medium' }];
         }
         saveData('csebSyllabus');
-    } else if (currentViewCourse === 'ACCA' && AppState.accaTopics) {
-        const key = Object.keys(AppState.accaTopics).find(k => {
+    } else if ((currentViewCourse === 'ACCA' && AppState.accaTopics) || (currentViewCourse === 'AIA' && AppState.aiaTopics)) {
+        const sylObj = getCourseSyllabusObj(currentViewCourse);
+        const sylKey = getCourseSyllabusKey(currentViewCourse);
+        const key = Object.keys(sylObj).find(k => {
             const cleanK = k.toLowerCase();
             return cleanName === cleanK || cleanName.includes(cleanK) || cleanK.includes(cleanName);
         });
         if (key) {
-            AppState.accaTopics[key].push({ name: topicName, completed: false, difficulty: 'Medium' });
+            sylObj[key].push({ name: topicName, completed: false, difficulty: 'Medium' });
         } else {
-            AppState.accaTopics[subj.name] = [{ name: topicName, completed: false, difficulty: 'Medium' }];
+            sylObj[subj.name] = [{ name: topicName, completed: false, difficulty: 'Medium' }];
         }
-        saveData('accaTopics');
+        saveData(sylKey);
     }
 }
 
 function populateScheduleSubjects(course) {
     const select = document.getElementById('scheduleSubjectInput');
     select.innerHTML = '';
-    const filtered = AppState.subjects.filter(s => s && !isHiddenSubject(s));
+    const filtered = AppState.subjects.filter(s => s && !isHiddenSubject(s) && (!course || (s.course || 'ACCA') === course));
     filtered.forEach(s => {
         const opt = document.createElement('option');
         opt.value = s.id;
@@ -6937,6 +7117,8 @@ function populateScheduleTopics(subjId) {
         if (key) syllabusTopics = AppState.csebSyllabus[key];
     } else if (currentViewCourse === 'ACCA' && AppState.accaTopics) {
         syllabusTopics = [].concat(...Object.values(AppState.accaTopics));
+    } else if (currentViewCourse === 'AIA' && AppState.aiaTopics) {
+        syllabusTopics = [].concat(...Object.values(AppState.aiaTopics));
     }
 
     if (syllabusTopics && syllabusTopics.length > 0) {

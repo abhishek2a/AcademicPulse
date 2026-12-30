@@ -1,12 +1,12 @@
 {
-  "version": "v1.2.04",
-  "build": "2026.12.23-stable",
-  "title": "v1.2.04 — ACCA Audit & Assurance (AA) Edition & Final Release Polish",
-  "description": "AcademicPulse v1.2.04 delivers reliability, security, chart theming, offline sync, and performance improvements for ACCA Audit & Assurance (AA).",
+  "version": "v1.2.05",
+  "build": "2026.12.30-stable",
+  "title": "v1.2.05 — Advanced AI for Accountants & Multi-Course Hub",
+  "description": "AcademicPulse v1.2.05 adds the new Advanced AI for Accountants (AIA) course alongside ACCA Audit & Assurance (AA), with a multi-course hub and full tracking support.",
   "features": [
-    "<div style='margin-bottom:8px'><b>📚 ACCA Audit &amp; Assurance (AA) Syllabus</b></div>Fresh 5-area AA syllabus (33 topics across Framework &amp; Ethics, Planning &amp; Risk Assessment, Internal Control, Audit Evidence, and Review &amp; Reporting) starting at 0% with final exam countdown for 1 Mar 2027.",
-    "<div style='margin-bottom:8px'><b>📅 Preloaded AA Class Schedule &amp; Timetable Tab</b></div>All 27 live classes (94.5 hrs), 6 weekly exams, and all 5 catchup day blocks (21 Dec 2026 – 10 Feb 2027, switching to 9:30 AM – 1:00 PM on 29 Jan) are preloaded into Planner, Today's Schedule, and Attendance.",
-    "<div style='margin-bottom:8px'><b>🤖 AA-Tuned AI Recommendations</b></div>Analytics AI guidance targets Audit &amp; Assurance topics and ISA standards with accurate ISA code matching and Section A &amp; B exam tips.",
-    "<div style='margin-bottom:8px'><b>⚡ Reliability &amp; Performance Polish</b></div>Hardened cloud sync &amp; offline updates, restored Focus Mode reload persistence, theme-aware reused charts, XSS hardening, PDF streak fixes, mobile table/nav polish, and faster DOM updates."
+    "<div style='margin-bottom:8px'><b>🤖 New Course: Advanced AI for Accountants (AIA)</b></div>Dedicated AIA course with 4 syllabus modules: Data Analytics with AI, Agentic AI in Accounting &amp; Finance, RPA Workflow Automation, and Machine Learning for Finance.",
+    "<div style='margin-bottom:8px'><b>📚 Multi-Course Hub &amp; Tracking</b></div>Switch cleanly between ACCA Audit &amp; Assurance (AA) and Advanced AI for Accountants (AIA) across Course Hub, Sessions, Schedule, Practice, Mock Exams, Upcoming Mocks, Question Bank, and PDF exports.",
+    "<div style='margin-bottom:8px'><b>📊 AIA Readiness &amp; Analytics</b></div>Added an AIA tab in Mock Exam Performance, live AIA Readiness gauge alongside ACCA AA, and isolated AA standard-level recommendations.",
+    "<div style='margin-bottom:8px'><b>☁️ Full Cloud Sync</b></div>AIA syllabus progress and seed state sync bidirectionally with Firestore while preserving all existing ACCA AA records and schedule entries."
   ]
 }

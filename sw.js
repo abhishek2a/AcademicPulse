@@ -1,12 +1,12 @@
-﻿const CACHE_NAME = 'academicpulse-v1.2.04';
+﻿const CACHE_NAME = 'academicpulse-v1.2.05';
 
 const STATIC_ASSETS = [
     'index.html',
     'style.css?v=27',
-    'app.js?v=127',
-    'auth.js?v=16',
+    'app.js?v=128',
+    'auth.js?v=17',
     'export.js?v=15',
-    'manifest.json?v=21',
+    'manifest.json?v=22',
     'icon.svg'
 ];
 

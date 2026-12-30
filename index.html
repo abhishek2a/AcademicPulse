@@ -10,7 +10,7 @@
         if (window.location.protocol !== 'file:') {
             const mLink = document.createElement('link');
             mLink.rel = 'manifest';
-            mLink.href = 'manifest.json?v=21';
+            mLink.href = 'manifest.json?v=22';
             document.head.appendChild(mLink);
         }
     </script>
@@ -173,7 +173,7 @@
             </div>
             
             <!-- Level 1: Course Selection -->
-            <div id="courseSelectionView" style="display: none;">
+            <div id="courseSelectionView" style="display: block;">
                 <h2 style="font-size: 1.2rem; margin-bottom: 20px; color: var(--text-muted);">Select a Course</h2>
                 <div class="stats-grid">
                     <!-- CSEB card hidden -->
@@ -184,14 +184,20 @@
                     <div class="stat-card" style="cursor: pointer; text-align: center;" onclick="window.selectCourseView('ACCA')">
                         <div class="stat-value text-purple" style="font-size: 2rem; margin-bottom: 10px;">ACCA</div>
                         <div class="stat-sub">Association of Chartered Certified Accountants</div>
+                        <div class="stat-sub" id="courseCardAccaMeta" style="margin-top: 8px; color: var(--neon-blue); font-weight: 600;"></div>
+                    </div>
+                    <div class="stat-card" style="cursor: pointer; text-align: center;" onclick="window.selectCourseView('AIA')">
+                        <div class="stat-value" style="font-size: 2rem; margin-bottom: 10px; color: var(--neon-green);">AIA</div>
+                        <div class="stat-sub">Advanced AI for Accountants</div>
+                        <div class="stat-sub" id="courseCardAiaMeta" style="margin-top: 8px; color: var(--neon-green); font-weight: 600;"></div>
                     </div>
                 </div>
             </div>
 
             <!-- Level 2: Subject List -->
-            <div id="subjectsListView" style="display: block;">
+            <div id="subjectsListView" style="display: none;">
                 <div style="display: flex; align-items: center; margin-bottom: 20px; gap: 15px;">
-                    <button class="btn btn-outline" onclick="window.backToCourses()" style="padding: 6px 12px; font-size: 0.9rem; display: none;">← Back</button>
+                    <button class="btn btn-outline" onclick="window.backToCourses()" style="padding: 6px 12px; font-size: 0.9rem; display: inline-block;">← Back</button>
                     <h2 id="currentCourseTitle" style="font-size: 1.4rem; margin: 0; color: var(--text-main);">ACCA Subjects</h2>
                 </div>
                 
@@ -474,6 +480,7 @@
                 <h2 style="margin: 0;">Mock Exam Performance</h2>
                 <div style="display: flex; gap: 10px; background: var(--glass-bg); padding: 5px; border-radius: 8px; border: 1px solid var(--glass-border);">
                     <div class="tab active" onclick="setMockAnalyticsTab('ACCA', this)" style="padding: 6px 16px; font-size: 0.85rem; border-radius: 6px; cursor: pointer;">ACCA</div>
+                    <div class="tab" onclick="setMockAnalyticsTab('AIA', this)" style="padding: 6px 16px; font-size: 0.85rem; border-radius: 6px; cursor: pointer;">AIA</div>
                     <!-- CSEB mock tab hidden -->
                     <div class="tab" onclick="setMockAnalyticsTab('CSEB', this)" style="padding: 6px 16px; font-size: 0.85rem; border-radius: 6px; cursor: pointer; display: none;">CSEB</div>
                 </div>
@@ -502,6 +509,13 @@
                         <div style="font-size: 2.5rem; font-weight: bold; color: var(--neon-blue);" id="readinessAcca">0%</div>
                         <div style="width: 100%; height: 8px; background: var(--glass-bg); margin-top: 10px; border-radius: 4px; overflow: hidden;">
                             <div id="readinessAccaBar" style="height: 100%; background: var(--neon-blue); width: 0%;"></div>
+                        </div>
+                    </div>
+                    <div style="flex: 1; background: var(--glass-hover); padding: 20px; border-radius: 12px; text-align: center; min-width: 150px;">
+                        <div class="stat-label" style="margin-bottom: 10px;">AIA Readiness</div>
+                        <div style="font-size: 2.5rem; font-weight: bold; color: var(--neon-green);" id="readinessAia">0%</div>
+                        <div style="width: 100%; height: 8px; background: var(--glass-bg); margin-top: 10px; border-radius: 4px; overflow: hidden;">
+                            <div id="readinessAiaBar" style="height: 100%; background: var(--neon-green); width: 0%;"></div>
                         </div>
                     </div>
                     <!-- CSEB Readiness hidden -->
@@ -587,14 +601,15 @@
                 
                 <div style="background: var(--glass-border); padding: 15px; border-radius: 12px; display: flex; flex-direction: column; gap: 10px;">
                     <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-                        <select id="practiceCourseInput" style="flex:1; min-width: 100px; background:var(--glass-hover); border:1px solid var(--glass-border); color:var(--text-main); padding:10px; border-radius:8px;">
+                        <select id="practiceCourseInput" style="flex:1; min-width: 175px; background:var(--glass-hover); border:1px solid var(--glass-border); color:var(--text-main); padding:10px; border-radius:8px;">
                             <!-- <option value="CSEB">CSEB</option> hidden -->
                             <option value="ACCA">ACCA</option>
+                            <option value="AIA">AIA (Advanced AI)</option>
                         </select>
-                        <select id="practiceAreaInput" style="flex:1; min-width: 100px; background:var(--glass-hover); border:1px solid var(--glass-border); color:var(--text-main); padding:10px; border-radius:8px;">
+                        <select id="practiceAreaInput" style="flex:1; min-width: 175px; background:var(--glass-hover); border:1px solid var(--glass-border); color:var(--text-main); padding:10px; border-radius:8px;">
                             <option value="">Select Area</option>
                         </select>
-                        <select id="practiceTopicInput" style="flex:1; min-width: 100px; background:var(--glass-hover); border:1px solid var(--glass-border); color:var(--text-main); padding:10px; border-radius:8px;">
+                        <select id="practiceTopicInput" style="flex:1; min-width: 175px; background:var(--glass-hover); border:1px solid var(--glass-border); color:var(--text-main); padding:10px; border-radius:8px;">
                             <option value="">Select Topic</option>
                         </select>
                     </div>
@@ -650,6 +665,7 @@
                         <label>Course</label>
                         <select id="mockCourseInput" class="form-input">
                             <option value="ACCA">ACCA</option>
+                            <option value="AIA">AIA (Advanced AI)</option>
                             <!-- <option value="CSEB">CSEB</option> hidden -->
                         </select>
                     </div>
@@ -734,12 +750,13 @@
             <div id="workoutBankTab">
                 <!-- Filters + Add -->
                 <div style="background:var(--glass-bg); border:1px solid var(--glass-border); border-radius:16px; padding:15px; margin-bottom:20px; display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end;">
-                    <div class="form-group" style="flex:1; min-width:120px; margin-bottom:0;">
+                    <div class="form-group" style="flex:1; min-width:175px; margin-bottom:0;">
                         <label style="font-size:0.75rem; color:var(--text-muted); margin-bottom:4px; display:block;">Course</label>
                         <select id="wbCourseFilter" class="form-control" onchange="renderWorkoutBank()">
                             <option value="ALL">All Courses</option>
                             <!-- <option value="CSEB">CSEB</option> hidden -->
                             <option value="ACCA">ACCA</option>
+                            <option value="AIA">AIA (Advanced AI)</option>
                         </select>
                     </div>
                     <div class="form-group" style="flex:1; min-width:140px; margin-bottom:0;">
@@ -1103,6 +1120,7 @@
                 <select id="wqCourse" class="form-control" onchange="populateWqSubjects()">
                     <!-- <option value="CSEB">CSEB</option> hidden -->
                     <option value="ACCA">ACCA</option>
+                    <option value="AIA">AIA (Advanced AI)</option>
                 </select>
             </div>
             <div class="form-group">
@@ -1234,21 +1252,20 @@
 
             <!-- Standard fields (hidden for exam_register) -->
             <div id="scheduleStandardFields">
-                <div style="display: flex; gap: 15px;">
-                    <div class="form-group" style="flex: 1;">
-                        <label>Course</label>
-                        <select id="scheduleCourseInput" required>
-                            <!-- <option value="CSEB">CSEB</option> hidden -->
-                            <option value="ACCA">ACCA</option>
-                        </select>
-                        <div id="scheduleExamAlert" style="margin-top: 6px; font-size: 0.75rem; color: var(--neon-gold); display: none;"></div>
-                    </div>
-                    <div class="form-group" style="flex: 2;">
-                        <label>Subject</label>
-                        <select id="scheduleSubjectInput" required>
-                            <!-- Injected options -->
-                        </select>
-                    </div>
+                <div class="form-group">
+                    <label>Course</label>
+                    <select id="scheduleCourseInput" required>
+                        <!-- <option value="CSEB">CSEB</option> hidden -->
+                        <option value="ACCA">ACCA</option>
+                        <option value="AIA">AIA (Advanced AI)</option>
+                    </select>
+                    <div id="scheduleExamAlert" style="margin-top: 6px; font-size: 0.75rem; color: var(--neon-gold); display: none;"></div>
+                </div>
+                <div class="form-group">
+                    <label>Subject</label>
+                    <select id="scheduleSubjectInput" required>
+                        <!-- Injected options -->
+                    </select>
                 </div>
                 
                 <div class="form-group">
@@ -1297,6 +1314,7 @@
                     <select id="scheduleExamRegCourse">
                         <!-- <option value="CSEB">CSEB</option> hidden -->
                         <option value="ACCA">ACCA</option>
+                        <option value="AIA">AIA (Advanced AI)</option>
                     </select>
                 </div>
                 <div class="form-group">
@@ -1358,6 +1376,7 @@
                 <select id="subjectCourseInput">
                     <!-- <option value="CSEB">CSEB</option> hidden -->
                     <option value="ACCA">ACCA</option>
+                    <option value="AIA">AIA (Advanced AI)</option>
                 </select>
             </div>
             <div class="form-group">
@@ -1426,20 +1445,19 @@
                 <label>Date</label>
                 <input type="date" id="logDateInput" required>
             </div>
-            <div style="display: flex; gap: 15px;">
-                <div class="form-group" style="flex: 1;">
-                    <label>Course</label>
-                    <select id="logCourseInput" required>
-                        <!-- <option value="CSEB">CSEB</option> hidden -->
-                        <option value="ACCA">ACCA</option>
-                    </select>
-                </div>
-                <div class="form-group" style="flex: 2;">
-                    <label>Subject</label>
-                    <select id="logSubjectInput" required>
-                        <!-- Injected options -->
-                    </select>
-                </div>
+            <div class="form-group">
+                <label>Course</label>
+                <select id="logCourseInput" required>
+                    <!-- <option value="CSEB">CSEB</option> hidden -->
+                    <option value="ACCA">ACCA</option>
+                    <option value="AIA">AIA (Advanced AI)</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Subject</label>
+                <select id="logSubjectInput" required>
+                    <!-- Injected options -->
+                </select>
             </div>
             
             <div class="form-group">
@@ -1758,6 +1776,7 @@
                     <label>Course *</label>
                     <select id="umCourseInput" class="form-input" onchange="_populateUMAreaDropdown(this.value)">
                         <option value="ACCA">ACCA</option>
+                        <option value="AIA">AIA (Advanced AI)</option>
                         <!-- <option value="CSEB">CSEB</option> hidden -->
                     </select>
                 </div>
@@ -1783,8 +1802,8 @@
         </div>
     </div>
     
-    <script src="auth.js?v=16"></script>
-    <script src="app.js?v=127"></script>
+    <script src="auth.js?v=17"></script>
+    <script src="app.js?v=128"></script>
     <script src="export.js?v=15"></script>
 </body>
 </html>

@@ -136,6 +136,7 @@ async function syncDataFromCloud(uid) {
             if (data.attendance) localStorage.setItem('cseb_study_attendance', JSON.stringify(data.attendance));
             if (data.goals) localStorage.setItem('cseb_study_goals', JSON.stringify(data.goals));
             if (data.accaTopics) localStorage.setItem('cseb_acca_topics', JSON.stringify(data.accaTopics));
+            if (data.aiaTopics) localStorage.setItem('cseb_aia_topics', JSON.stringify(data.aiaTopics));
             if (data.mocks) localStorage.setItem('cseb_mock_tests', JSON.stringify(data.mocks));
             if (data.upcomingMocks) localStorage.setItem('cseb_upcoming_mocks', JSON.stringify(data.upcomingMocks));
             if (data.practice) localStorage.setItem('cseb_question_practice', JSON.stringify(data.practice));
@@ -171,6 +172,7 @@ async function syncDataToCloud(uid) {
             attendance: safeReadLocalJson('cseb_study_attendance', {}),
             goals: safeReadLocalJson('cseb_study_goals', { daily: 8, weekly: 40, monthly: 160 }),
             accaTopics: safeReadLocalJson('cseb_acca_topics', {}),
+            aiaTopics: safeReadLocalJson('cseb_aia_topics', {}),
             mocks: safeReadLocalJson('cseb_mock_tests', []),
             upcomingMocks: safeReadLocalJson('cseb_upcoming_mocks', []),
             practice: safeReadLocalJson('cseb_question_practice', []),
@@ -178,7 +180,7 @@ async function syncDataToCloud(uid) {
             notifications: safeReadLocalJson('cseb_notifications', []),
             schedule: safeReadLocalJson('cseb_study_schedule', []),
             achievements: safeReadLocalJson('cseb_achievements', []),
-            systemState: safeReadLocalJson('cseb_system_state', { currentVersion: 'v1.2.04', aaFreshPurged: false, aaScheduleSeeded: false }),
+            systemState: safeReadLocalJson('cseb_system_state', { currentVersion: 'v1.2.05', aaFreshPurged: false, aaScheduleSeeded: false, aiaSeeded: false }),
             workoutQuestions: safeReadLocalJson('cseb_workout_questions', []),
             workoutStats: safeReadLocalJson('cseb_workout_stats', { totalDone: 0, totalCorrect: 0 }),
             todos: safeReadLocalJson('cseb_todos', [])

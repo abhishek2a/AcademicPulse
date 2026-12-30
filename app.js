@@ -311,6 +311,38 @@ function getCourseSyllabusKey(course) {
     return 'accaTopics';
 }
 
+const COURSE_PLATFORMS = {
+    ACCA: ['YouTube', 'Instill Learning Hub', 'Entri ACCA'],
+    AIA: ['Inskill Learning']
+};
+
+function populatePlatformSelect(selectId, course, selectedValue = '') {
+    const sel = document.getElementById(selectId);
+    if (!sel) return;
+    const isAia = course === 'AIA';
+    const list = isAia ? COURSE_PLATFORMS.AIA : COURSE_PLATFORMS.ACCA;
+    sel.innerHTML = '';
+    if (!isAia) {
+        const blank = document.createElement('option');
+        blank.value = '';
+        blank.textContent = '-- Select Platform --';
+        sel.appendChild(blank);
+    }
+    list.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p;
+        opt.textContent = p;
+        sel.appendChild(opt);
+    });
+    if (isAia) {
+        sel.value = list[0];
+    } else if (selectedValue && list.includes(selectedValue)) {
+        sel.value = selectedValue;
+    } else {
+        sel.value = '';
+    }
+}
+
 const AIA_SEED_KEY = 'cseb_aia_seeded_v1';
 
 window.isHiddenSession = isHiddenSession;
@@ -3404,6 +3436,7 @@ function initRetrospectiveLogging() {
 
     document.getElementById('logCourseInput').addEventListener('change', (e) => {
         populateLogSubjects(e.target.value);
+        populatePlatformSelect('logPlatformInput', e.target.value);
     });
 
     document.getElementById('logSubjectInput').addEventListener('change', (e) => {
@@ -3509,7 +3542,7 @@ function openLogSessionModal(dateKey) {
     document.getElementById('logNotesInput').value = '';
     if(document.getElementById('logLinkInput')) document.getElementById('logLinkInput').value = '';
     document.querySelectorAll('.log-qp-checkbox').forEach(cb => cb.checked = false);
-    if(document.getElementById('logPlatformInput')) document.getElementById('logPlatformInput').value = '';
+    populatePlatformSelect('logPlatformInput', 'ACCA', '');
     if(document.getElementById('logClassLinkInput')) document.getElementById('logClassLinkInput').value = '';
     const classPlatformSection = document.getElementById('classPlatformSection');
     if(classPlatformSection) classPlatformSection.style.display = 'none';
@@ -6247,6 +6280,10 @@ window.editAttendance = function(id) {
         subjectSelect.appendChild(opt);
     });
     document.getElementById('editAttendanceSubject').value = session.subjectId;
+    subjectSelect.onchange = () => {
+        const sc = getSubjectById(subjectSelect.value)?.course || 'ACCA';
+        populatePlatformSelect('editPlatformInput', sc, document.getElementById('editPlatformInput')?.value || '');
+    };
     
     if (document.getElementById('editAttendanceTopic')) {
         document.getElementById('editAttendanceTopic').value = (session.topics && session.topics.length > 0) ? session.topics.join(', ') : (session.topic || '');
@@ -6257,7 +6294,8 @@ window.editAttendance = function(id) {
     document.querySelectorAll('.edit-qp-checkbox').forEach(cb => {
         cb.checked = session.qpSources && session.qpSources.includes(cb.value);
     });
-    if (document.getElementById('editPlatformInput')) document.getElementById('editPlatformInput').value = session.classPlatform || '';
+    const _editSessCourse = session.course || getSubjectById(session.subjectId)?.course || 'ACCA';
+    populatePlatformSelect('editPlatformInput', _editSessCourse, session.classPlatform || '');
     if (document.getElementById('editClassLinkInput')) document.getElementById('editClassLinkInput').value = session.classLink || '';
 
     if (session.type) {
@@ -6790,7 +6828,7 @@ function initFocusMode() {
                 const _resetVal = (id) => { const el = document.getElementById(id); if (el) el.value = ''; };
                 _resetVal('logLinkInput');
                 _resetVal('logClassLinkInput');
-                _resetVal('logPlatformInput');
+                populatePlatformSelect('logPlatformInput', document.getElementById('logCourseInput')?.value || 'ACCA', '');
                 _resetVal('logTopicDropdown');
                 document.querySelectorAll('.log-qp-checkbox').forEach(cb => { cb.checked = false; });
                 document.getElementById('logNotesInput').value = focusMode === 'stopwatch' ? 'Open Study Session (No Limit)' : 'Pomodoro Session';
@@ -6927,6 +6965,7 @@ function initSchedule() {
     
     document.getElementById('scheduleCourseInput').addEventListener('change', (e) => {
         populateScheduleSubjects(e.target.value);
+        populatePlatformSelect('schedulePlatformInput', e.target.value);
         updateScheduleExamAlert();
     });
 
@@ -7171,6 +7210,7 @@ window.openScheduleModal = function(id = null) {
         document.getElementById('scheduleTypeInput').value = item.type;
         document.getElementById('scheduleCourseInput').value = item.course || 'ACCA';
         populateScheduleSubjects(item.course || 'ACCA');
+        populatePlatformSelect('schedulePlatformInput', item.course || 'ACCA', item.classPlatform || '');
         if (item.subjectId) {
             document.getElementById('scheduleSubjectInput').value = item.subjectId;
             populateScheduleTopics(item.subjectId);
@@ -7191,9 +7231,8 @@ window.openScheduleModal = function(id = null) {
         }
         
         if (item.type === 'class' || item.type === 'pending_topic') {
-            const plat = document.getElementById('schedulePlatformInput');
             const lnk = document.getElementById('scheduleClassLinkInput');
-            if (plat) plat.value = item.classPlatform || '';
+            populatePlatformSelect('schedulePlatformInput', item.course || 'ACCA', item.classPlatform || '');
             if (lnk) lnk.value = item.classLink || '';
         }
 
@@ -7220,6 +7259,7 @@ window.openScheduleModal = function(id = null) {
         document.getElementById('scheduleTypeInput').value = 'study';
         document.getElementById('scheduleCourseInput').value = 'ACCA';
         populateScheduleSubjects('ACCA');
+        populatePlatformSelect('schedulePlatformInput', 'ACCA', '');
         document.getElementById('scheduleTitleInput').value = '';
         const today = TimeUtils.getDateKey(new Date());
         document.getElementById('scheduleDateInput').value = today;
@@ -7242,9 +7282,8 @@ window.openScheduleModal = function(id = null) {
         const revIntensity = document.getElementById('scheduleRevisionIntensity');
         if (revMethod) revMethod.value = 'past_questions';
         if (revIntensity) revIntensity.value = 'light';
-        const plat = document.getElementById('schedulePlatformInput');
         const lnk = document.getElementById('scheduleClassLinkInput');
-        if (plat) plat.value = '';
+        populatePlatformSelect('schedulePlatformInput', 'ACCA', '');
         if (lnk) lnk.value = '';
     }
     updateScheduleModalFields();
@@ -7439,6 +7478,7 @@ window.completeScheduleItem = function(id) {
     const courseInput = document.getElementById('logCourseInput');
     courseInput.value = item.course || 'ACCA';
     populateLogSubjects(item.course || 'ACCA');
+    populatePlatformSelect('logPlatformInput', item.course || 'ACCA', item.classPlatform || '');
     const fallbackAa = getAaSubject();
     const resolvedSubjId = (item.subjectId && !isHiddenSubject(getSubjectById(item.subjectId))) ? item.subjectId : (fallbackAa ? fallbackAa.id : '');
     if (resolvedSubjId) {
